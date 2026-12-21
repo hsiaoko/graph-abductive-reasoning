@@ -148,7 +148,7 @@ run_unit_test "ClaimTextCoverage" \
 echo
 echo "[9/9] CpuMatchQuery 行为测试"
 run_unit_test "CpuMatchQuery" \
-  kernel/src/graph.cc kernel/src/match_query_cpu.cc \
+  kernel/src/graph.cc kernel/src/predicate.cc kernel/src/match_query_cpu.cc \
   kernel/tests/match_query_test.cc
 
 echo

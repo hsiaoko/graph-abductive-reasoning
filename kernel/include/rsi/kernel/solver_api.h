@@ -170,6 +170,43 @@ struct CheckResult {
   std::string reason;
 };
 
+// 为一个 ground 应用申请证书。
+//
+// 为什么必须有这个入口：论文的证书是**自下而上**组装的（「Assembly makes an
+// application certified only after every derived premise has a current DAG
+// certificate and the entire dependency closure is accepted」）。而 Chain::steps
+// 装的是已存在的 CertificateRef，所以 Solver 必须先逐个申请证书、再拼链。
+// 缺了这一步，Chain 就无法被构造，Assemble 也就永远拿不到合法的输入。
+struct CertifyRequest {
+  // 来自 GroundingResult::Application::application_id。
+  // 用它而不是重新提交 grounding，是为了让 Kernel 能核对
+  // 「这个应用确实是它自己 ground 出来的」，防止 Solver 凭空造应用。
+  std::string application_id;
+
+  Motif motif;
+  Binding grounding;  // 完整 grounding h
+
+  // target linkage：这条应用解释的是哪个观测锚点。
+  // 论文 §4 要求证书是 target-linked 的 DAG，缺这一栏无法检查。
+  VertexId target_anchor = kInvalidVertex;
+
+  // 派生前提的证书。每个都必须已是 certified，否则本应用只能是 unresolved。
+  std::vector<CertificateRef> derived_premises;
+
+  // 叶前提：直接来自掩码后证据 E_O 的事实标识。
+  // 论文 §3.3 要求掩掉 F 及其 provenance 依赖项，因此这里只能是 E_O 的成员；
+  // Kernel 会逐个核对，不在 E_O 里的叶前提使组装失败。
+  std::vector<std::string> leaf_premises;
+};
+
+struct CertifyResult {
+  CertificateRef certificate;
+  ApplicationState state = ApplicationState::kUnchecked;
+
+  bool ok = false;
+  std::string reason;
+};
+
 struct AssembleResult {
   CertificateRef certificate;
   ApplicationState state = ApplicationState::kUnchecked;
@@ -279,6 +316,13 @@ class SolverApi {
   // 论文 §6.2：Challenge Agent「neither validates objections nor decides their
   // consequences」。
   virtual CheckResult Check(const Objection& objection) = 0;
+
+  // 为一个 ground 应用申请证书。见 CertifyRequest 的说明。
+  //
+  // Kernel 在这里做的检查：application_id 确实由本 Solver 的 Ground 产出、
+  // grounding 与 motif 一致、每个派生前提都已 certified、每个叶前提都在 E_O 里。
+  // 全部通过才给 certified，否则给 unresolved 并说明原因。
+  virtual CertifyResult Certify(const CertifyRequest& request) = 0;
 
   // 提交链，Kernel 组装证书（无环、target-linked、叶属 E_O、依赖闭包已接受）。
   virtual AssembleResult Assemble(const Chain& chain) = 0;

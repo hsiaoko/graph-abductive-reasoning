@@ -1,30 +1,18 @@
 #include "rsi/kernel/match_query_cpu.h"
 
-#include <cstdlib>
-#include <cstring>
 #include <string>
 #include <vector>
+
+#include "rsi/kernel/predicate.h"
 
 namespace rsi::kernel {
 namespace {
 
-// 原子求值的三值结果。
-//
-// 为什么需要第三态：属性缺失时 `x.A > 10` 既不为真也不为假。按论文的
-// 三值纪律（unavailable evidence → unresolved，而非 false），这种匹配
-// **不计入 n_X**，但枚举本身仍然是穷尽的——我们对每个匹配都做出了完整判定。
-// 若把它当成「假」记进日志，与「属性确实不满足」就无法区分；
-// 若把它升级成整体 unevaluable，则属性稀疏的真实图上 n_X 几乎永远算不出来。
-enum class AtomTruth : std::uint8_t { kTrue, kFalse, kUnknown };
-
-AtomTruth Negate(AtomTruth t) noexcept {
-  // 三值逻辑：未知的否定仍是未知。
-  if (t == AtomTruth::kTrue) return AtomTruth::kFalse;
-  if (t == AtomTruth::kFalse) return AtomTruth::kTrue;
-  return AtomTruth::kUnknown;
-}
-
 // 一次 rooted 枚举的全部状态。
+//
+// 谓词求值不在此处实现，统一走 predicate.h，与 CertificateStore 共用同一套
+// 三值语义。两份判据漂移的后果是静默的：匹配阶段认为成立的绑定到证书阶段
+// 被判为不成立，表现为 motif 能通过 Ground 却永远拿不到证书。
 struct Enumerator {
   const Graph& graph;
   const Pattern& pattern;
@@ -115,30 +103,15 @@ struct Enumerator {
         }
         continue;
       }
-      if (const auto* a = std::get_if<AttributeCompare>(&atom.body)) {
-        if (!VarOk(a->var_x)) {
-          Abort(MatchStatus::kUnevaluable);
-          return false;
-        }
-        if (!AttributeUsable(a->attribute, a->op, atom.negated)) return false;
-        continue;
-      }
-      if (const auto* p2 = std::get_if<AttributePairCompare>(&atom.body)) {
-        if (!VarOk(p2->var_x) || !VarOk(p2->var_y)) {
-          Abort(MatchStatus::kUnevaluable);
-          return false;
-        }
-        if (!AttributeUsable(p2->attribute_x, p2->op, atom.negated)) return false;
-        if (!AttributeUsable(p2->attribute_y, p2->op, atom.negated)) return false;
-        continue;
-      }
-      // MlPredicate：CPU 后端 v1 没有 MlModelRegistry。
+      // 非边原子：先查变量下标，再查该原子在本图上是否可求值。
       //
-      // 这里必须报 kUnevaluable 而不是当成 false。当成 false 会让 n_X 偏低，
-      // 进而让 d_ctrl 偏高、a_obs 偏低，全部不报错——正是论文附录 B 与
-      // architecture.md §4 反复禁止的「unknown 当成 0」那一类静默错误。
-      Abort(MatchStatus::kUnevaluable);
-      return false;
+      // 不可求值一律 kUnevaluable，绝不当成 false。当成 false 会让 n_X 偏低、
+      // d_ctrl 偏高、a_obs 偏低，全部不报错（见 predicate.h 的 AtomEvaluable）。
+      // 这一条覆盖 ML 谓词、未声明属性列、类别属性上的序比较、常量无法解析。
+      if (!AtomVarsOk(atom) || !AtomEvaluable(graph, atom)) {
+        Abort(MatchStatus::kUnevaluable);
+        return false;
+      }
     }
     return true;
   }
@@ -147,22 +120,20 @@ struct Enumerator {
     return v >= 0 && static_cast<std::size_t>(v) < n_vars;
   }
 
-  // 属性列必须已声明，且类别属性只允许 eq / ne。
-  // 类别属性被 loader 字典编码成整数后，lt/gt 会按编码顺序比较，
-  // 得出「CEO < CFO」这种无意义但不报错的判定（graph.h 的 AttributeKind）。
-  bool AttributeUsable(SymbolId attribute, CompareOp op, bool negated) {
-    (void)negated;
-    const AttributeColumn* col = graph.FindAttribute(attribute);
-    if (col == nullptr) {
-      Abort(MatchStatus::kUnevaluable);
-      return false;
+  // 原子引用的变量下标必须都在范围内。
+  // 越界下标若不拦，会在 assign[] 上越界读写——那是不报错的内存错误，
+  // 而不是一个可诊断的 kUnevaluable。
+  bool AtomVarsOk(const Atom& atom) const {
+    if (const auto* a = std::get_if<AttributeCompare>(&atom.body)) {
+      return VarOk(a->var_x);
     }
-    if (col->kind == AttributeKind::kCategorical &&
-        op != CompareOp::kEq && op != CompareOp::kNe) {
-      Abort(MatchStatus::kUnevaluable);
-      return false;
+    if (const auto* p = std::get_if<AttributePairCompare>(&atom.body)) {
+      return VarOk(p->var_x) && VarOk(p->var_y);
     }
-    return true;
+    if (const auto* m = std::get_if<MlPredicate>(&atom.body)) {
+      return VarOk(m->var_x) && VarOk(m->var_y);
+    }
+    return true;  // EdgePredicate 已在上面的分支里查过
   }
 
   // --- 播种与变量排序 ---------------------------------------------------
@@ -306,74 +277,7 @@ struct Enumerator {
     return true;
   }
 
-  // --- 叶子：完整赋值下的谓词求值 ---------------------------------------
-
-  AtomTruth EvalAtom(const Atom& atom) {
-    AtomTruth t = AtomTruth::kTrue;
-    if (const auto* e = std::get_if<EdgePredicate>(&atom.body)) {
-      ++checks;
-      const bool holds =
-          graph.HasEdge(assign[static_cast<std::size_t>(e->var_src)],
-                        assign[static_cast<std::size_t>(e->var_dst)], e->label);
-      t = holds ? AtomTruth::kTrue : AtomTruth::kFalse;
-    } else if (const auto* a = std::get_if<AttributeCompare>(&atom.body)) {
-      ++checks;
-      double value = 0.0;
-      if (!graph.GetAttribute(assign[static_cast<std::size_t>(a->var_x)],
-                              a->attribute, &value)) {
-        return AtomTruth::kUnknown;  // 属性缺失，非假
-      }
-      double constant = 0.0;
-      if (!ParseConstant(a->constant, &constant)) {
-        Abort(MatchStatus::kUnevaluable);
-        return AtomTruth::kUnknown;
-      }
-      t = Compare(value, a->op, constant) ? AtomTruth::kTrue : AtomTruth::kFalse;
-    } else if (const auto* p2 = std::get_if<AttributePairCompare>(&atom.body)) {
-      ++checks;
-      double lhs = 0.0;
-      double rhs = 0.0;
-      const bool ok_lhs =
-          graph.GetAttribute(assign[static_cast<std::size_t>(p2->var_x)],
-                             p2->attribute_x, &lhs);
-      const bool ok_rhs =
-          graph.GetAttribute(assign[static_cast<std::size_t>(p2->var_y)],
-                             p2->attribute_y, &rhs);
-      if (!ok_lhs || !ok_rhs) return AtomTruth::kUnknown;
-      t = Compare(lhs, p2->op, rhs) ? AtomTruth::kTrue : AtomTruth::kFalse;
-    } else {
-      Abort(MatchStatus::kUnevaluable);
-      return AtomTruth::kUnknown;
-    }
-    return atom.negated ? Negate(t) : t;
-  }
-
-  static bool ParseConstant(const std::string& s, double* out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    // 尾随非空白字符意味着这不是一个纯数值常量。类别属性的字典编码由 loader
-    // 负责写成一个数，因此这里不接受 "abc" 之类的字面量。
-    if (end == s.c_str()) return false;
-    while (*end != '\0') {
-      if (*end != ' ' && *end != '\t') return false;
-      ++end;
-    }
-    *out = v;
-    return true;
-  }
-
-  static bool Compare(double lhs, CompareOp op, double rhs) {
-    switch (op) {
-      case CompareOp::kEq: return lhs == rhs;
-      case CompareOp::kNe: return lhs != rhs;
-      case CompareOp::kLt: return lhs < rhs;
-      case CompareOp::kLe: return lhs <= rhs;
-      case CompareOp::kGt: return lhs > rhs;
-      case CompareOp::kGe: return lhs >= rhs;
-    }
-    return false;
-  }
+  // --- 叶子：完整赋值下的条件求值 ---------------------------------------
 
   // 完整赋值下，X 的**条件部分**是否成立。
   //
@@ -384,10 +288,29 @@ struct Enumerator {
   // 只有全部条件原子为 kTrue 才算成立；kUnknown（属性缺失）不计入 n_X，
   // 但不影响枚举的穷尽性。
   bool ConditionsHold() {
+    // 绑定只在叶子构造一次，而不是每个原子构造一次。
+    Binding binding;
+    binding.entries.reserve(n_vars);
+    for (std::size_t v = 0; v < n_vars; ++v) {
+      if (bound[v]) {
+        binding.entries.emplace_back(static_cast<std::int32_t>(v), assign[v]);
+      }
+    }
+
     for (const Atom& atom : pattern.antecedent) {
       const auto* e = std::get_if<EdgePredicate>(&atom.body);
       if (e != nullptr && !atom.negated) continue;  // 拓扑，已保证
-      if (EvalAtom(atom) != AtomTruth::kTrue) return false;
+      ++checks;
+      AtomTruth truth = AtomTruth::kUnknown;
+      // Prepare 已用 AtomEvaluable 排除过不可求值的情况，因此这里返回 false
+      // 意味着状态在两次调用之间变了（例如图被替换）。仍按 kUnevaluable 处理，
+      // 不静默降级成 kFalse。
+      if (!EvalAtom(graph, atom, binding, &truth)) {
+        Abort(MatchStatus::kUnevaluable);
+        return false;
+      }
+      const AtomTruth effective = atom.negated ? NegateTruth(truth) : truth;
+      if (effective != AtomTruth::kTrue) return false;
       if (aborted) return false;
     }
     return true;
