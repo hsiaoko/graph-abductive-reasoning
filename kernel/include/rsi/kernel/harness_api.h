@@ -40,19 +40,23 @@ struct Budget {
   double min_charge_epsilon = 1.0;
 };
 
-// golden 答案的实体槽位。来自数据集标注，FinReflectKG-MultiHopQA 的
-// `entities` 字段就是这三槽。
+// golden 答案的一个实体，按路径位置标识。
 //
-// 实测 555 案：start 与 end 全部非空，intermediate 只有 290 案非空。
-// 因此匹配时必须按案计算有效槽数，**不能用固定分母 3**，
-// 否则缺 intermediate 的案会被系统性扣分。
-enum class GoldenSlot : std::uint8_t { kStart, kIntermediate, kEnd };
-
-inline constexpr std::size_t kGoldenSlotCount = 3;
-
+// 槽数是**变长**的。实测 FinReflectKG-MultiHopQA 555 案：
+//   2-hop（290 案）entities = {start, intermediate, end}              → 3 槽
+//   3-hop（265 案）entities = {start, node_2, node_3, end}            → 4 槽
+// 槽数分布 {3: 290, 4: 265}。
+//
+// 所以 position 是路径序号而不是固定枚举，entity_coverage 的分母必须是
+// 该案的 entities.size()。用固定分母（例如 3）会在 4 槽案上系统性扣分，
+// 用固定枚举（kStart/kIntermediate/kEnd）则根本装不下 node_2/node_3。
+//
+// 另一个坑：数据集的字段命名在两档之间不一致（2-hop 用 `intermediate`，
+// 3-hop 用 `node_2`/`node_3`）。loader 必须把它归一化成有序列表，
+// 不能按固定字段名读，否则 3-hop 案的中间实体会全部丢失。
 struct GoldenEntity {
-  GoldenSlot slot = GoldenSlot::kEnd;
-  std::string name;   // 原始名，用于报告与人工核对
+  std::size_t position = 0;  // 0 = start，entities.size()-1 = end
+  std::string name;          // 原始名，用于报告与人工核对
   VertexId vertex = kInvalidVertex;  // loader 映射后的稠密 id
 };
 
@@ -225,12 +229,19 @@ struct K1Components {
   // 从 C 派生的比对与文本长度无关，构造性地免疫这一条，
   // 且天然满足 K2 的 Claims(a) ⊆ Facts(C)。
   //
+  // 补充实测：即使换成实体 containment（在自由文本里找归一化实体串），
+  // corr(答案长度, 覆盖率) 仍有 +0.656，因为文本越长越容易撞上实体串。
+  // 所以问题不在相似度函数的选择，而在「比对自由文本」这件事本身。
+  //
   // 派生路径：Chain::retained_motifs[*].theta 给出路径顶点的 VertexId，
   // Chain::target_anchor 给出终点。与 golden_path.entities 的 vertex 比对。
-  double entity_coverage = 0.0;  // 命中槽数 / 该案有效槽数
-  std::size_t entity_slots_total = 0;
+  double entity_coverage = 0.0;  // 命中槽数 / 该案 entities.size()
+  std::size_t entity_slots_total = 0;    // 变长，实测为 3 或 4
   std::size_t entity_slots_matched = 0;
-  bool slot_matched[kGoldenSlotCount] = {false, false, false};
+  // 逐槽命中情况，长度等于 entity_slots_total。
+  // 用 uint8_t 而不是 bool：std::vector<bool> 是位压缩代理类型，
+  // 取地址与迭代语义都与普通容器不同，会在诊断输出时踩坑。
+  std::vector<std::uint8_t> slot_matched;
 
   // 参考路径 F1：把认证链投影成 (node, relation) 序列，
   // 与 golden_path 做集合级 P/R/F1。同样是结构比对，不涉及文本。

@@ -92,7 +92,7 @@ R4 防的是一个溯因特有的退化方向：若 fitness 含「发现更多�
 
 **K1 为什么从 C 派生而不是比对 `answer.text`**：这是实测出来的，不是设计偏好。详见 §15.2 ②。核心数字是在 555 案既有基线上 `corr(答案长度, 叙述 token F1) = +0.818`，且实际 F1 只有「纯长度所能达到的上界」的 27.2%。直接比对自由文本会让演化压力走向「把答案写长」。改从 `Chain::retained_motifs[*].theta` 与 `Chain::target_anchor` 派生后，长度依赖被构造性消掉，且天然满足 K2。
 
-`entity_coverage` 的分母必须按案计算有效槽数：实测 start 与 end 全 555 案非空，**intermediate 只有 290 案非空**，固定分母 3 会系统性扣分。
+`entity_coverage` 的分母必须按案计算，因为**实体槽是变长的**：2-hop 案 3 槽（`start`/`intermediate`/`end`），3-hop 案 4 槽（`start`/`node_2`/`node_3`/`end`），实测分布 `{3: 290, 4: 265}`。固定分母 3 会在 4 槽案上系统性扣分。详见 §15.2 ②。
 
 K1 的字典序**不提供开关**。若可配，Improver 就能通过改优先级来改变外部 fitness，那是 R3 禁止的。
 
@@ -440,6 +440,7 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 「合成图的作用是提供 ground truth」 | golden 已提供真值；合成图的真实作用是**提供内部度量的可计算性**（plant controls → `d_ctrl` 可算 → 内部有稠密梯度） |
 | 「K1 = reference-path F1，因为文本相似度既不稳定也不可解释」 | 结论方向对，**理由是猜测**。实测后形态改了：主指标是从认证链派生的 `entity_coverage`，reference-path F1 降为字典序第二位，叙述 token F1 保留但只报告。真正的依据是 `corr(答案长度, 叙述 F1) = +0.818`，见 §15.2 ② |
 | 「MatrixGraph 只有纯拓扑子图同构，不含谓词与截断语义」 | 只 grep 了 `*subiso*` 就下结论，漏掉 GAR 子系统。`GARDeduce` 已覆盖三种谓词、同态匹配与 cap 截断语义，见 `kernel-api.md` §7 |
+| 「golden 的实体槽是固定三个 start / intermediate / end」 | 实测 3-hop 案（265 个）用的是 `node_2` / `node_3`，槽数为 4。固定枚举装不下，固定分母 3 会系统性扣分。且用错误模型测出的长度相关性偏低（+0.592，修正后 +0.656），**低估了问题严重性**。这条错误已进过一次 commit，需 loader 测试固化为断言 |
 
 ### 15.2 已解决的原未决项（2026-12-21 核实）
 
@@ -468,25 +469,37 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 
 在 `outputs/eval_hybrid_all_1024.json`（555 案全量预测，现有 hybrid 检索基线）上实测：
 
-| 候选指标 | mean | 与答案长度相关 | 判定 |
+| 候选指标 | mean | corr(答案长度, 指标) | 判定 |
 |---|---|---|---|
 | 叙述 token F1 | 0.1942 | **+0.818** | 只报告，不进 fitness |
 | 叙述 EM | **0.0**（0/555） | — | 不实现 |
 | 实体 token F1（对 2.8 token 短 gold） | 0.044 | +0.325 | 不实现，precision 被压死 |
-| **实体覆盖率**（containment） | 0.380 | +0.592 | **主指标** |
+| 实体覆盖率（containment，**变长槽修正后**） | 0.3818 | **+0.656** | 概念上对，但**不能在自由文本上算** |
 
 叙述 F1 的补充测量：`corr(纯长度所能达到的 F1 上界, 实际 F1) = +0.908`，实际值只有该上界的 **27.2%**；median 0.2258、max 0.5714、171/555 案为 0；gold 平均 75 token（median 74，max 141），预测平均 32 token。max 0.5714 与「32 token 全落在 75 token gold 里」的理论上限 0.598 几乎重合，说明**观测到的最高分基本就是长度比的天花板，不是推理质量的体现**。
 
 结论：叙述 token F1 主要在测答案有多长。在演化循环里这意味着 Improver 提升 fitness 最便宜的路径是让 Synthesis 写得更长，而 +0.818 说明这条路有效。
 
-实体覆盖率的 +0.592 仍是长度 artifact（自由文本越长越容易包含实体串）。真正的解法不是换一个相似度函数，而是**不要拿自由文本比自由文本**：`Solution` 已有 `certified_chains`，`Chain` 带 `retained_motifs`，motif 带 `theta` 绑定（VertexId），所以答案的实体与路径可**完全从 C 派生**，不经 `answer.text`。这样长度依赖被构造性消掉，且天然满足 K2 的 `Claims(a) ⊆ Facts(C)`。
+**但换成实体 containment 也没解决**，corr 仍有 +0.656，因为自由文本越长越容易撞上实体串。所以问题不在相似度函数的选择，而在「比对自由文本」这件事本身。解法是从 C 派生：`Solution` 已有 `certified_chains`，`Chain` 带 `retained_motifs`，motif 带 `theta` 绑定（VertexId），`Chain::target_anchor` 给出终点，与 `GoldenPath::entities` 的 VertexId 比对即可。长度依赖被构造性消掉，且天然满足 K2 的 `Claims(a) ⊆ Facts(C)`。
+
+**实体槽是变长的，且数据集字段命名在两档之间不一致**（这条我第一版搞错了，已修正并同步到代码）：
+
+| hop_count | 案数 | `entities` 字段 | 槽数 |
+|---|---|---|---|
+| 2 | 290 | `start` / `intermediate` / `end` | 3 |
+| 3 | 265 | `start` / `node_2` / `node_3` / `end` | 4 |
+
+槽数分布 `{3: 290, 4: 265}`。按位置的正确命中率是 0.422 / 0.308 / 0.440 / 0.362（位置 3 仅 265 案）。
+
+因此 `entity_coverage` 的分母必须是该案的 `entities.size()`。用固定分母 3 会在 4 槽案上系统性扣分；用固定枚举 `{kStart, kIntermediate, kEnd}` 则**根本装不下** `node_2`/`node_3`。loader 必须把字段归一化成有序列表，不能按固定字段名读。
+
+修正前后 mean 几乎相同（0.3818 vs 0.380）纯属巧合，但分布不同：0 分案 196（错误模型 226）、满分案 49（错误模型 87）、stdev 0.3382。**错误模型低估了长度相关性**（+0.592 → 修正后 +0.656），即低估了问题的严重性。
 
 落定的 K1 形态：
 
 - **主指标（进 fitness，字典序）**：`entity_coverage` → `path_f1` → cost。全部从 C 派生。
 - **次指标（只报告）**：`narrative_token_f1`，用与 `metrics.py` 完全相同的归一化与算法，目的是与既有基线的 0.1942 可比。
 - **不实现**：叙述 EM（0/555）、实体 token F1（0.044）。
-- `entity_coverage` 的分母必须按案计算有效槽数。实测 555 案中 start 与 end 全部非空，**intermediate 只有 290 案非空**，用固定分母 3 会系统性扣分。
 - K1 的字典序**不提供开关**。若可配，Improver 就能通过改优先级来改变外部 fitness，那是 R3 禁止的。
 
 `valid-alternative acceptance` 仍不需要单独实现：它等价于 K2 通过 + target-linked。论文 `An independent graph checker also accepts valid, target-linked alternatives` 说的就是这件事。
