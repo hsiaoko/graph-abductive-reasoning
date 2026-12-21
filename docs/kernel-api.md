@@ -185,7 +185,63 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 `FinReflectKgLoader` 可以晚一点——它只在最终验收用（architecture.md §9.1）。
 
-**仍未决**（architecture.md §15.4 剩余项）：
-- metric 容量上限 `kMaxMetrics = 8` / `kMaxAdmissionGateMetrics = 2` 的具体值是我暂定的，需要你确认
-- `α`、`β` 初值（论文为 XX 占位符，此处暂用 0.5/0.5）
-- `τ_Q`、`b_m`、`n_min`、`τ_ce`（`Instance` 里目前全是 0 占位，且 `ValidateInstance` 会拒绝 `b_m == 0` 与 `n_min == 0`）
+**暂定值已固定，不再待确认**（改动等同一次 Kernel 版本升级，走 §11.1）：
+
+| 参数 | 暂定值 | 位置 | 依据 |
+|---|---|---|---|
+| `kMaxMetrics` / `kMaxAdmissionGateMetrics` | 8 / 2 | `metric.h`（在执行处定义，不重复） | arXiv:2510.04399 的容量有界要求 |
+| `α` / `β` | 0.5 / 0.5 | `params.h` | 论文只约束 α+β=1，等权是无先验的中性选择 |
+| `τ_Q` | 0.2 | `params.h` | **从论文 §6.1 算例推导**：单匹配且满足 X 得 0.25，阈值设在其下方一点 |
+| `b_m` | 4 | `params.h` | 下界必须 ≥2，否则结构上不可能同时保留 certified rival |
+| `n_min` / `τ_ce` | 20 / 0.1 | `params.h` | Σ_tr=∅ 后这是唯一模板淘汰路径，样本量门槛是语义要求 |
+| `ε` / `B_s` 比例 | 1.0 / 0.1 | `params.h` | ε>0 是终止性证明前提；B_s 需覆盖定稿路径最贵的一次 LLM 调用 |
+
+理由逐条写在 `params.h` 的注释里。这些是论文要求「fixed before search」的量，论文草稿中全是 XX 占位符。
+
+---
+
+## 7. MatrixGraph `GARDeduce` 能力对照（实测，非文档转述）
+
+> 本节更正一处此前的错误断言。初稿说 MatrixGraph 的子图同构是纯拓扑匹配、不含谓词与截断语义。那是只 grep 了 `*subiso*` 得出的结论，漏掉了 MatrixGraph 的 GAR 子系统（`gar_match` + `gar_deduce` + 四个 `gar_*_arrays.h`）。以下全部来自实读源码。
+
+权威文件：`core/task/gpu_task/gar_deduce.cuh`、`core/data_structures/gar_deduce_arrays.h`。
+
+### 7.1 已经覆盖的（Kernel 可直接委托）
+
+| 论文 / 本项目需要 | MatrixGraph 提供 | 出处 |
+|---|---|---|
+| 同态匹配 `h: V_Q → V`，非单射 | `homomorphism matching (no injectivity)` | `gar_deduce.cuh` 类注释 |
+| 顶点标签约束 | `vertex labels enforced at candidate time` | 同上 |
+| `x.A ⊕ c` | `GARPredicate{kind=0, node, col, op, cval}` | `gar_deduce_arrays.h` |
+| `x.A ⊕ y.B` | `GARPredicate{kind=1, node, col, op, rhs_node, rhs_col}` | 同上 |
+| `l(x, y)` | `GARPredicate{kind=2, edge_label, node, rhs_node}` | 同上 |
+| `CompareOp` 六种 | `op`：0=eq 1=ne 2=lt 3=le 4=gt 5=ge，**与本项目枚举顺序一致** | 同上 |
+| `n_Q`（拓扑匹配数） | `GARDeduceArrays::num_embeddings` | 同上 |
+| `n_X`（通过 X 的匹配数） | `GARDeduceArrays::num_x_satisfied` | 同上 |
+| `MatchCount::exhaustive` | `match_capped`（1 表示 frontier cap 截断），取反即是 | 同上 + `Run` 的 `frontier_cap` 注释 |
+| 纯查询模式（不派生 head） | `head_u/head_v < 0 means no head (query)` | `Run` 注释 |
+| 属性列归一化 | `GARAttrColumnSet`，值统一 double，`valid == nullptr` 表示 dense，`col_ids` 支持跨规则/跨轮缓存 device 上传 | `gar_deduce_arrays.h` |
+| 不经 ArangoDB | `Run` 直接吃数组；只有 app 层 `gar_match.cu` 引用 arango | grep 核实 |
+
+### 7.2 仍需 Kernel 自己实现的
+
+| 缺口 | 为什么 MatrixGraph 没有 | 打算怎么做 |
+|---|---|---|
+| **rooted 匹配**（`h(x) = v`） | `Run` 枚举全部 embedding，不按根分桶 | 用 `embeddings` dump（`embeddings[t*n_nodes + j]`）按根变量所在列分桶。**一次 Run 得到全部 anchor 的计数**，比逐 anchor 查询更省 |
+| **θ 部分绑定一致性** | `GARPredicate` 无「某变量必须等于某顶点」的表达 | 对 dump 出的 embedding 做后过滤。同时覆盖 rooted 约束，两者用同一条路径 |
+| **ML / similarity 谓词 `M(x,y,l)`** | `GARPredicate` 只有 4 种 kind，无模型谓词 | Kernel 层实现，参照 GARAgent 的 `MlModelRegistry`（model name + version + threshold + input representation 精确条目才算证据） |
+| **否定 `Atom::negated`** | 无 | embedding 后过滤 |
+| **CPU 后端** | `gar_deduce` 全部在 `gpu_task/`，无 host 实现；CPU 等价物 `gar::reason::ChaseEngine` 在 GARAgent 里 | 见 architecture.md §15.4：按 (b) 自己写 CPU 后端，`MatchQuery` 是接口，后端可插拔 |
+
+### 7.3 对 `MatchQuery` 接口的影响
+
+**不需要改。** 接口形状（`CountRooted` / `CountSatisfyingAntecedent` / `visible_controls`）仍然成立，变的是实现策略：Kernel 内部按 motif 缓存一次 `GARDeduce::Run` 的分桶结果，逐 anchor 的调用命中缓存。所以这批重构冻结的表面不用动，这是好消息。
+
+一个实现约束要记住：`SetGraph` 要求 `e_src/e_dst` **按 (src, dst) 排序**，因为边谓词求值对它做二分查找。
+
+### 7.4 构建实测结论
+
+- **无需 sudo，不需要跑 `dependencies.sh`**
+- **CUDA 12.6 的 nvcc 拒绝 gcc 14**（`gcc versions later than 13 are not supported`），与 MatrixGraph README 要求的 g++-14 直接矛盾。GARAgent 的构建缓存显示它实际用 `/usr/local/gcc-12.4`。本机用 **g++-13** configure 成功
+- `CUDA_ARCHITECTURES=86`（4× RTX 3090），默认 `sm_70` 不对
+- 嵌套子模块三个 HTTPS URL 在本机 `gnutls_handshake` 失败。**`insteadOf` 写在 MatrixGraph 自己的 local config 里不生效**，嵌套子模块的 clone 读上层仓库的 config；改用 `git config --local submodule.<name>.url git@github.com:...` 显式覆盖后 init 成功

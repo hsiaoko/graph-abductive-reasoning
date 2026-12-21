@@ -464,7 +464,20 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 
 切分标准是「这段代码什么时候跑」。纯 A（全 C++）被否决的七条理由见 §15.3；A′ 保留了 A 的全部好处（Kernel 直吃 MatrixGraph 的 C++/GPU 路径、类型系统贯穿推理语义），同时把 LLM 交互与统计挪到 Python。
 
-图计算与并行能力由 `third_party/MatrixGraph` 提供（子模块，`heads/main @ 78261e1e`）。注意 MatrixGraph 的子图同构（LFTJ / WOJ）是**纯拓扑**匹配，不含论文需要的属性谓词、跨边比较、ML 谓词、rooted 约束、θ 一致性与 incomplete→unknown 语义——那一层要自己在其上实现，分工与 GARAgent 的 `core/matching` + `core/gar/eval.h` 相同。MatrixGraph **无 Python 绑定**（`tools/python/` 是辅助脚本，全仓库无 `PYBIND11_MODULE`）。
+图计算与并行能力由 `third_party/MatrixGraph` 提供（子模块，`heads/main @ 78261e1e`）。MatrixGraph **无 Python 绑定**（`tools/python/` 是辅助脚本，全仓库无 `PYBIND11_MODULE`）。
+
+> **更正（2026-12-21，同日）**：本节初稿断言「MatrixGraph 的子图同构（LFTJ / WOJ）是纯拓扑匹配，不含论文需要的属性谓词、跨边比较、rooted 约束与 incomplete→unknown 语义」。**这条断言错了**，原因是只 grep 了 `*subiso*` 就下结论，漏掉了 MatrixGraph 的 GAR 子系统。实测更正见 `docs/kernel-api.md` §7。结论反过来：`GARDeduce` 已覆盖论文四种谓词里的三种、同态匹配、以及 cap 截断语义，Kernel 要补的比原以为的少得多。
+
+构建前置已实测解决（**无需 sudo，不需要跑 `dependencies.sh`**）：
+
+- 嵌套子模块（yaml-cpp / gflags / oneTBB / googletest）已 init。三个 HTTPS URL 在本机 `gnutls_handshake` 失败，改用**子模块局部** config 显式写 SSH URL 解决（未动全局 git config）。注意 `insteadOf` 写在 MatrixGraph 自己的 local config 里**不生效**，嵌套子模块的 clone 读的是上层仓库的 config。
+- **CUDA 12.6 的 nvcc 拒绝 gcc 14**（`gcc versions later than 13 are not supported`），而 MatrixGraph README 要求 g++-14 当 host compiler。两者直接矛盾。GARAgent 的构建缓存显示它实际用 `/usr/local/gcc-12.4`，不是 14。本机改用 **g++-13**（13.3.0）configure 成功。
+- `CUDA_ARCHITECTURES` 从默认 `sm_70` 改为 **86**（4× RTX 3090）。
+- 可用的 configure 命令：
+  ```bash
+  cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCUDA_ARCHITECTURES=86 \
+        -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_CUDA_HOST_COMPILER=g++-13 -DTEST=OFF
+  ```
 
 ### 15.3 纯 A（全 C++）被否决的七条理由
 
@@ -487,7 +500,8 @@ A 的三个真实好处（A′ 全部保留）：Kernel 直吃 MatrixGraph 的 C
 - **τ_Q、b_m、n_min、τ_ce**（`Instance` 里目前全是 0 占位）。Σ_tr = ∅ 后 `n_min`/`τ_ce` 从边缘参数变成**主导参数**（模板淘汰全走统计路径），须 search 前冻死并做敏感性分析（论文 Exp-6）。
 - **`SolverApi` 与 `GuidanceApi` 是否合并**：目前是两个基类（mixin），因为 C++ 无法在已定义类里追加纯虚函数而不破坏 ABI。若 ABI 尚未对外冻结，合并更干净。见 `docs/kernel-api.md` §4.2。
 - **SageGraph 是否已有其他实现**：仅在 GARAgent 仓库范围内确认无 abduction/challenge/certificate 代码；全局搜索因超时未完成。
-- **MatrixGraph 构建前置**：嵌套子模块（yaml-cpp / gflags / oneTBB / googletest）未 init，其中三个是 HTTPS URL（本机需走 SSH 或 `insteadOf`）；`CUDA_ARCHITECTURES` 需从默认 `sm_70` 改为 **sm_86**（4× RTX 3090）；`dependencies.sh` 含 `sudo apt-get install`，需确认后执行。
+- **MatrixGraph 构建前置：已解决**，见 §15.2 ③ 的更正块。要点是无需 sudo、用 g++-13 而非 README 要求的 g++-14、`CUDA_ARCHITECTURES=86`。
+- **Kernel 匹配层要不要 CPU 后端**：`GARDeduce` 是 GPU-only（`core/task/` 下所有 deduce 文件都在 `gpu_task/`，无 CPU 实现）。CPU 侧的等价物是 `gar::reason::ChaseEngine`，但它在 **GARAgent 里**，不在 MatrixGraph 里。合成小图上 GPU 启动开销可能占主导，且无 GPU 时无法跑测试。三个选项：(a) 只走 GPU，测试也用 GPU；(b) 自己写一个 CPU 匹配后端（`MatchQuery` 是接口，后端可插拔，符合你「并行后端可插拔、切换后端不改算法代码」的原则）；(c) 依赖 GARAgent 的 ChaseEngine（需你确认能否把它当依赖引用，架构只说了不改它的源码）。**我按 (b) 推进**，理由是它不引入外部仓库依赖，且小图与单元测试本来就该能在 CPU 上跑；若日后 profiling 显示 CPU 后端是瓶颈再加 GPU 路径。
 
 ---
 
