@@ -1,0 +1,82 @@
+// 预算账本。
+//
+// 对应论文 §4：ledger 对每个动作至少收取 ε > 0，因此预算严格递减、保证终止；
+// 并预留 B_s 给定稿与合成，使搜索预算耗尽后仍付得起 finalization。
+//
+// 属 frozen Kernel。Solver 只能通过 SolverApi::Charge / ChargeFinalization
+// 间接操作，拿不到 Ledger 句柄，因此无法改写自己的消费记录。
+//
+// 本版**不含** Gate C 的成本归因守恒检查。原因：CostComponent 混了计数量纲
+// （图操作、模型调用、谓词检查）与时间量纲（wall），不同量纲相加无意义；
+// 守恒检查需要的是分阶段墙钟拆解，而那要等 Kernel 运行时存在、有真实计时
+// 点之后才能落地。在没有可归因对象时先建归因机制属 premature。
+#ifndef RSI_KERNEL_LEDGER_H_
+#define RSI_KERNEL_LEDGER_H_
+
+#include <cstddef>
+
+#include "rsi/kernel/harness_api.h"  // Budget
+#include "rsi/kernel/solver_api.h"   // LedgerView
+#include "rsi/kernel/types.h"
+
+namespace rsi::kernel {
+
+class Ledger final : public LedgerView {
+ public:
+  // budget 必须已通过 ValidateInstance：ε > 0、reserve_ratio ∈ [0,1)。
+  // 此处不重复校验（边界守卫已在 harness 侧做过），但会按分量拆出
+  // 搜索限额与预留限额。
+  explicit Ledger(const Budget& budget);
+
+  // 从搜索预算扣费。
+  //
+  // 三条语义，都是刻意选的：
+  //   1. amount 小于 ε 时抬到 ε。这是论文终止性证明的前提（严格预算进展），
+  //      不能交给调用方自觉，否则一个申报 0 成本的循环就绕过了终止性。
+  //   2. 扣费**钳制**在剩余额度内，不超额。超额会让账本出现负剩余，
+  //      而「剩余」是 StateView 暴露给调度策略的量，负值没有意义。
+  //   3. 返回 false 表示本次没能完整扣下（余额不足）。此时已扣的部分仍然计入，
+  //      因为动作确实发生了；返回值告诉调用方该停手了。
+  //
+  // 余额为 0 后再调用直接返回 false 且不再累加。终止由运行时的看门狗负责
+  // （见 SolverBase::Run 的注释），账本本身不会强行中断 Solver。
+  bool Charge(CostComponent component, double amount);
+
+  // 从预留预算 B_s 扣费，仅用于定稿与合成。
+  bool ChargeFinalization(CostComponent component, double amount);
+
+  // --- LedgerView ---
+  double spent(CostComponent component) const override;
+  double limit(CostComponent component) const override;
+  double remaining(CostComponent component) const override;
+  double reserved_remaining(CostComponent component) const override;
+  bool search_budget_exhausted() const override;
+
+  // 任一分量的搜索余额已耗尽。运行时用它决定是否强制结束本轮推理。
+  // 与 search_budget_exhausted() 同义，单独命名是为了在调用点表达意图。
+  bool any_search_component_exhausted() const {
+    return search_budget_exhausted();
+  }
+
+  // 预留部分是否也耗尽。耗尽意味着连定稿都付不起，
+  // 此时 K2 无法完成，整轮应记为失败而不是产出一个不合规的答案。
+  bool finalization_exhausted() const;
+
+  // 逐分量导出，供 harness 写入 RunResult::spent 与 provenance。
+  void ExportSpent(double out[kCostComponentCount]) const;
+
+ private:
+  static std::size_t Index(CostComponent c) noexcept {
+    return static_cast<std::size_t>(c);
+  }
+
+  Budget budget_;
+  double search_limit_[kCostComponentCount] = {0.0};
+  double reserve_limit_[kCostComponentCount] = {0.0};
+  double spent_[kCostComponentCount] = {0.0};
+  double reserve_spent_[kCostComponentCount] = {0.0};
+};
+
+}  // namespace rsi::kernel
+
+#endif  // RSI_KERNEL_LEDGER_H_

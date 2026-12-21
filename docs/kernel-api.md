@@ -163,8 +163,9 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 8 | `ClaimTextCoverage` 行为测试 | GREEN（16 条断言） |
 | 9 | `CpuMatchQuery` 行为测试 | GREEN（36 条断言） |
 | 10 | `CertificateStore` 行为测试 | GREEN（33 条断言） |
+| 11 | `Ledger` 行为测试 | GREEN（35 条断言） |
 
-合计 149 条断言。
+合计 184 条断言。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -177,15 +178,17 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `ClaimTextCoverage` 改成区间长度求和而非并集 | 第 8 项 RED，重叠区间用例得到 **1.5000** 对期望 1.0000，退出码 **1** |
 | `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
 | `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
+| `Ledger` 去掉 ε 下界（`max(amount, epsilon)` → `amount`） | 第 11 项 RED，**4 条断言 FAIL**，含「申报 0 成本时仍在 9 步内耗尽」与「未触及硬上限」，退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-五条值得记的细节：
+六条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
 4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
 5. 第 10 项写测试时我自己犯了两次错，都是**测试错而不是实现错**：一是 `app_child` 没登记就去 Certify，导致它在第一步就被拒、根本没走到派生前提那条检查（假通过）；二是漏算了另一条也依赖 `stake(0,1)` 的证书，把撤销数写成 2 而实际是 3。两处都靠 RED 暴露。
+6. 第 11 项的终止性断言是论文终止性论证的**可执行形式**：循环里每次申报 0 成本（最坏情况），若 ε 失效就会跑到硬上限 1000 步。注入去掉 ε 后它确实 FAIL，说明这条断言真的在测终止性而不是在测别的。
 
 脚本里「编译 + 运行 + 数断言」的逻辑已抽成 `run_unit_test` 函数，新增单元测试只需一行调用。测试的契约是：`main` 用退出码表示成败，逐条断言以 `^  ok` / `^  FAIL` 前缀输出。
 
@@ -206,11 +209,13 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - ~~`MatchQuery` 的 CPU 后端~~ → `kernel/src/match_query_cpu.cc` + `match_query_cpu.h`，rooted 同态枚举、θ 部分绑定、四种谓词求值、预算截断、三值原子语义，36 条断言，pin 第 9 项。详见 §8
 - ~~证书组装与裁决状态机~~ → `kernel/src/certificate.cc` + `certificate.h`，自下而上 Certify、链级 AssembleChain（无环 / target-linkage / 叶属 E_O）、Invalidate 传递撤销与幂等、Replay，33 条断言，pin 第 10 项。详见 §9
 - ~~谓词求值抽出共享~~ → `kernel/src/predicate.cc` + `predicate.h`，匹配器与证书器共用一套三值语义，避免两处判据漂移
+- ~~枚举核心暴露为共享入口~~ → `EnumerateRootedMatches`（`match_query_cpu.h`）。`CpuMatchQuery` 只要计数、`Ground` 要完整绑定，两处各写一套枚举会重现谓词求值当时的漂移风险。抽取后原有 36 条断言未改且全过，即等价性证明
+- ~~预算账本~~ → `kernel/src/ledger.cc` + `ledger.h`，ε 下界、钳制、搜索与预留分离，35 条断言，pin 第 11 项
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
 1. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
-2. **`SolverApi` 的 Kernel 侧实现**：把 `Ground` / `Check` / `Certify` / `Assemble` / `Charge` / `Finalize` / `RequestGuidance` 接到已有的 `Graph`、`CpuMatchQuery`、`CertificateStore` 上，并实现账本与 K1/K2。
+2. **`SolverApi` 的 Kernel 侧实现**：把 `Ground` / `Check` / `Certify` / `Assemble` / `Charge` / `Finalize` / `RequestGuidance` 接到已有的 `Graph`、`CpuMatchQuery`、`CertificateStore`、`Ledger` 上，并实现 `SchemaView` / `StateView` 与 K1/K2。这是 Kernel 的最后一块。
 3. **最笨的 Solver v0（手写）**。
    ⚠ 这一条与 `architecture.md` §11「Solver 初始版由 LLM_author 借助 Improver 产出」看似冲突，实际是两个不同的东西，必须分清：
 

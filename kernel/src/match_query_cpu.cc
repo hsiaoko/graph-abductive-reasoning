@@ -33,12 +33,29 @@ struct Enumerator {
   std::size_t n_x = 0;
   bool aborted = false;
 
+  // collect == true 时把每个 rooted 匹配连同其 X 是否成立一起收下来。
+  // Ground 需要完整绑定才能逐个发证；MatchQuery 只要计数，走 false 省掉
+  // 每个匹配一次 Binding 拷贝。
+  bool collect = false;
+  std::vector<MatchHit> hits;
+
   Enumerator(const Graph& g, const Pattern& p, std::size_t max_exp,
              std::size_t max_checks)
       : graph(g),
         pattern(p),
         max_expansions(max_exp),
         max_predicate_checks(max_checks) {}
+
+  Binding CurrentBinding() const {
+    Binding b;
+    b.entries.reserve(n_vars);
+    for (std::size_t v = 0; v < n_vars; ++v) {
+      if (bound[v]) {
+        b.entries.emplace_back(static_cast<std::int32_t>(v), assign[v]);
+      }
+    }
+    return b;
+  }
 
   void Abort(MatchStatus s) {
     status = s;
@@ -287,16 +304,7 @@ struct Enumerator {
   //   条件 = 否定边原子 + 全部属性原子
   // 只有全部条件原子为 kTrue 才算成立；kUnknown（属性缺失）不计入 n_X，
   // 但不影响枚举的穷尽性。
-  bool ConditionsHold() {
-    // 绑定只在叶子构造一次，而不是每个原子构造一次。
-    Binding binding;
-    binding.entries.reserve(n_vars);
-    for (std::size_t v = 0; v < n_vars; ++v) {
-      if (bound[v]) {
-        binding.entries.emplace_back(static_cast<std::int32_t>(v), assign[v]);
-      }
-    }
-
+  bool ConditionsHold(const Binding& binding) {
     for (const Atom& atom : pattern.antecedent) {
       const auto* e = std::get_if<EdgePredicate>(&atom.body);
       if (e != nullptr && !atom.negated) continue;  // 拓扑，已保证
@@ -324,7 +332,10 @@ struct Enumerator {
       // 走到这里说明全部正边原子已在候选生成与 Consistent 阶段满足，
       // 即拓扑成立，因此这就是一次 H_Q 匹配。
       ++n_q;
-      if (ConditionsHold()) ++n_x;
+      const Binding binding = CurrentBinding();
+      const bool ok = ConditionsHold(binding);
+      if (ok) ++n_x;
+      if (collect) hits.push_back(MatchHit{binding, ok});
       if (!BudgetOk()) return;
       return;
     }
@@ -357,43 +368,60 @@ CpuMatchQuery::CpuMatchQuery(const Graph& graph,
                              const MatchOptions& options)
     : graph_(graph), controls_(visible_controls), options_(options) {}
 
-MatchPairCount CpuMatchQuery::CountRootedAndSatisfying(const Motif& motif,
-                                                      VertexId root) const {
-  MatchPairCount out;
-  Enumerator e(graph_, motif.rule.pattern, options_.max_expansions,
-               options_.max_predicate_checks);
+EnumerationResult EnumerateRootedMatches(const Graph& graph,
+                                         const Pattern& pattern,
+                                         const Binding& theta, VertexId root,
+                                         const MatchOptions& options,
+                                         bool collect) {
+  EnumerationResult result;
+  Enumerator e(graph, pattern, options.max_expansions,
+               options.max_predicate_checks);
+  e.collect = collect;
 
-  if (!e.Prepare() || !e.Seed(motif.theta, root)) {
-    out.rooted.status = e.status;
-    out.satisfying.status = e.status;
-    last_expansions_ = e.expansions;
-    last_predicate_checks_ = e.checks;
-    return out;
+  if (!e.Prepare() || !e.Seed(theta, root)) {
+    result.status = e.status;
+    result.expansions = e.expansions;
+    result.predicate_checks = e.checks;
+    return result;
   }
 
   // 播种后先验证预先绑定部分的拓扑。矛盾时结果是**穷尽的 0**，
   // 不是 unknown——我们已经完整检查过，确认没有任何匹配。
   if (!e.VerifySeedTopology()) {
-    out.rooted.count = 0;
-    out.rooted.status = MatchStatus::kComplete;
-    out.satisfying.count = 0;
-    out.satisfying.status = MatchStatus::kComplete;
-    last_expansions_ = e.expansions;
-    last_predicate_checks_ = e.checks;
-    return out;
+    result.status = MatchStatus::kComplete;
+    result.expansions = e.expansions;
+    result.predicate_checks = e.checks;
+    return result;
   }
 
   e.BuildOrder();
   e.Search(0);
 
-  out.rooted.count = e.n_q;
-  out.rooted.status = e.status;
-  // n_X 与 n_Q 共享同一次枚举，因此穷尽性一致。
-  out.satisfying.count = e.n_x;
-  out.satisfying.status = e.status;
+  result.rooted_count = e.n_q;
+  result.satisfying_count = e.n_x;
+  result.status = e.status;
+  result.expansions = e.expansions;
+  result.predicate_checks = e.checks;
+  if (collect) result.hits = std::move(e.hits);
+  return result;
+}
 
-  last_expansions_ = e.expansions;
-  last_predicate_checks_ = e.checks;
+MatchPairCount CpuMatchQuery::CountRootedAndSatisfying(const Motif& motif,
+                                                      VertexId root) const {
+  // 与 Ground 共用同一次枚举实现，collect=false 因为 MatchQuery 只要计数。
+  const EnumerationResult r =
+      EnumerateRootedMatches(graph_, motif.rule.pattern, motif.theta, root,
+                             options_, /*collect=*/false);
+
+  MatchPairCount out;
+  out.rooted.count = r.rooted_count;
+  out.rooted.status = r.status;
+  // n_X 与 n_Q 来自同一次枚举，因此穷尽性一致。
+  out.satisfying.count = r.satisfying_count;
+  out.satisfying.status = r.status;
+
+  last_expansions_ = r.expansions;
+  last_predicate_checks_ = r.predicate_checks;
   return out;
 }
 

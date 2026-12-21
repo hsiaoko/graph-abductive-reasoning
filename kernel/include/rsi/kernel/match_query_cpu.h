@@ -20,6 +20,40 @@
 
 namespace rsi::kernel {
 
+// 一次 rooted 匹配（完整 grounding）。
+struct MatchHit {
+  Binding grounding;
+  // X 的条件部分（否定边原子 + 全部属性原子）是否全部为 kTrue。
+  // 属性缺失使某个原子为 kUnknown 时这里是 false，但枚举仍是穷尽的——
+  // 「不满足」与「证据不可得」在计数层面都表现为不计入 n_X，
+  // 区别只体现在 MatchStatus 上（能力缺失才会变成 kUnevaluable）。
+  bool satisfies_x = false;
+};
+
+struct EnumerationResult {
+  std::vector<MatchHit> hits;        // 仅 collect == true 时填充
+  std::size_t rooted_count = 0;      // n_Q
+  std::size_t satisfying_count = 0;  // n_X
+  MatchStatus status = MatchStatus::kBudgetExceeded;
+  std::size_t expansions = 0;
+  std::size_t predicate_checks = 0;
+};
+
+// rooted 同态枚举。CpuMatchQuery 与 Kernel 的 Ground 共用这一个实现。
+//
+// 为什么必须有这一个共享入口：Ground 要列出每个匹配的完整绑定以便逐个发证，
+// 而 MatchQuery 只需要计数。两处各写一套枚举，就会重现谓词求值当时的漂移
+// 风险——匹配阶段认为成立的绑定到发证阶段被判不成立，表现为 motif 能通过
+// Ground 却永远拿不到证书，且日志里看不出两处判据不一致。
+//
+// collect == false 时不填充 hits，省掉每个匹配一次 Binding 拷贝。
+// MatchQuery 走这条路，因为它只要计数。
+EnumerationResult EnumerateRootedMatches(const Graph& graph,
+                                         const Pattern& pattern,
+                                         const Binding& theta, VertexId root,
+                                         const MatchOptions& options,
+                                         bool collect);
+
 class CpuMatchQuery final : public MatchQuery {
  public:
   // graph 与 controls 的生命周期必须长于本对象。用引用而不是拷贝：
