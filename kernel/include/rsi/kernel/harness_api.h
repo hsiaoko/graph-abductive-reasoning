@@ -1,0 +1,305 @@
+// 评测侧接口：实例装载、K1/K2、目标函数应用。
+//
+// ⚠ 本头文件**不得**被 solver/ 下的任何代码 include。
+// 它持有 golden label 的访问权，是 R3（演化空间不得看见 golden）的边界。
+// Gate A 的静态校验会检查这条 include 边界；A′ 方案里 Python 侧的 eval/
+// 经 pybind11 或 CLI 调用本接口，Solver 只拿到 solver_api.h。
+//
+// 分工原则（architecture.md §3）：
+//   Kernel 计算，harness 决定跑什么，Instance 声明决定「什么算好」。
+//   目标函数写在 Instance 里而不是代码里，因为它属 frozen 实例参数（R3），
+//   必须在 search 前声明，且 Improver 不可生成 Instance 声明。
+#ifndef RSI_KERNEL_HARNESS_API_H_
+#define RSI_KERNEL_HARNESS_API_H_
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "rsi/kernel/language.h"
+#include "rsi/kernel/solver_api.h"
+#include "rsi/kernel/types.h"
+
+namespace rsi::kernel {
+
+// ---------------------------------------------------------------------------
+// Instance 声明
+// ---------------------------------------------------------------------------
+
+// 预算向量 B。论文 §4：按分量比较，不是标量。
+struct Budget {
+  double limit[kCostComponentCount] = {0.0};
+
+  // 预留给定稿与合成。论文 §4：reserve 保证搜索预算耗尽后仍能完成 finalization。
+  // 以比例声明而非绝对值，便于跨实例复用同一份声明。
+  double finalization_reserve_ratio = 0.0;
+
+  // ledger 对每个动作收取的下界 ε > 0，保证严格预算进展 → 终止。
+  double min_charge_epsilon = 1.0;
+};
+
+// golden 参考路径。来自数据集标注（FinReflectKG 的 path_data），
+// 或合成图的 planted reference chain。
+//
+// 论文对该 workload 的用法：「The reference path supplies a retrieval reference.
+// An independent graph checker also accepts valid, target-linked alternatives.」
+// 即参考路径是**参照**而非唯一正确答案——这直接决定了 K1 的形态。
+struct GoldenPath {
+  std::vector<VertexId> nodes;
+  std::vector<SymbolId> relations;
+  // provenance：source_file / page_id / chunk_id。
+  // 论文要求对 agent 隐藏 path 与 source chunks。
+  std::vector<std::string> provenance;
+};
+
+// 一个评测实例。对应论文 §2 的 I = (G≤t₀, Γ₀, Σ_tr, q, B)，
+// 外加数据集相关的 validators、ML 注册、grounding 与 golden。
+//
+// ⚠ 本结构整体属 Instance 声明，Improver 不可生成（architecture.md §3）。
+// 理由：Σ_tr 决定什么规则可信、validators 决定什么算 validated false
+// （进而决定 A⁻ 与 d_ctrl），两者直接决定 Kernel 的裁决结果。
+struct Instance {
+  // --- 图与元数据 ---
+  std::string graph_path;  // 二进制 CSR；本机全量图见 /ssd_data/.../immutable_csr
+  SymbolId graph_version = kInvalidSymbol;  // G≤t₀ 的版本标识
+  std::string metadata_path;                // S
+
+  // --- 规则与事实 ---
+  std::vector<Rule> trusted_rules;  // Σ_tr。**本版为空**（architecture.md §1）
+  std::vector<Rule> statistical_rules;  // 已挖掘的 statistical GAR
+  std::vector<std::string> validated_facts;  // Γ₀
+
+  // --- ML 谓词注册表 ---
+  std::vector<SchemaView::MlEntry> ml_registry;
+
+  // --- validators：判定 p₀(u) 是否 validated false ---
+  // 论文 §6.1：「For edge and ML predicates, the corresponding validator must
+  // establish the negative outcome. A missing target label alone does not make
+  // an object a negative control.」
+  // 缺 validator → A⁻ 为空 → d_ctrl unknown → Q_s unknown（合法状态，非错误）。
+  std::string validator_spec_path;
+
+  // --- 负控制 population（必须 disjoint）---
+  // 论文 §6.1：「two fixed, disjoint sets: visible controls A⁻_vis and
+  // final-test controls A⁻_test. The latter remain hidden until the answer is
+  // frozen.」且「fixed before candidate-specific scheduling」，
+  // Challenge Agent「changes the order of inspection, not its membership」。
+  std::vector<VertexId> controls_visible;
+  std::vector<VertexId> controls_test;
+
+  // --- 问题 ---
+  Observation observation;  // q 经 entity linking + semantic parsing 的结果
+  std::string question_text;
+
+  // --- 预算 ---
+  Budget budget;
+
+  // --- golden（仅 harness 可见）---
+  GoldenPath golden_path;
+  std::string golden_answer_text;
+
+  // --- 内部度量的 frozen 参数 ---
+  // 论文 §6.1：α, β ≥ 0 且 α + β = 1；τ_Q、b_m、n_min、τ_ce 均 fixed before
+  // search。它们是可演化的**内部**参数（R3 修正版），但演化发生在 Solver 侧、
+  // 经 Kernel 校验；此处是**本实例的初值与边界**，由 Instance 声明固定。
+  double alpha = 0.5;
+  double beta = 0.5;
+  double quality_threshold_tau_q = 0.0;
+  std::size_t beam_width = 0;
+  std::size_t counterexample_min_samples = 0;  // n_min
+  double counterexample_rate_tau = 0.0;        // τ_ce
+};
+
+// 目标函数声明。
+//
+// 论文的字典序：Obj(C,O) = (1 − cov(C,O), 1 − Q_vis(C,O))，最小化。
+// 且「At equal coverage, two sets compare by Q_vis only when both have fully
+// known quality; otherwise they are incomparable」。
+//
+// 为什么把 Q unknown 的处理写进声明而不是代码：Σ_tr = ∅ 且数据集无 controls 时
+// Q 恒为 unknown（FinReflectKG 就是这种情况），此时目标退化为纯 coverage + 成本。
+// 这是**实例相关的合法退化**，必须显式声明，不能让实现里悄悄 fallback。
+struct ObjectiveSpec {
+  bool use_coverage = true;
+  bool use_quality = true;  // 数据集无 controls 时应设为 false 并记录理由
+  bool use_cost = true;
+
+  // 字典序：coverage 先于 quality（论文 Obj 的定义）。
+  // cost 作为同分时的次级键，不进主序——否则会用成本换正确性。
+  double cost_weight_when_tied = 0.0;
+
+  // K1 的组成（仅对带 golden path 的数据集有效）。
+  bool use_reference_path_f1 = true;
+  // 论文：「An independent graph checker also accepts valid, target-linked
+  // alternatives.」在我们的架构里这等价于 K2 通过 + target-linked，
+  // 因此不需要单独实现一个 alternative 判定器。
+  bool accept_valid_alternatives = true;
+};
+
+// ---------------------------------------------------------------------------
+// K1：外部 fitness
+// ---------------------------------------------------------------------------
+
+// K1 的各分量。Kernel 计算，harness 按 ObjectiveSpec 合成。
+//
+// 刻意不做文本相似度、不用 LLM judge（architecture.md §14）：
+// golden answer 是整段自由文本，文本相似度既不稳定也不可解释；
+// 论文在该 workload 上报的本来就是 reference-path F1 / valid-alternative
+// acceptance / certified target coverage 三项结构量。
+struct K1Components {
+  // 参考路径 F1：把系统产出的认证链投影成 (node, relation) 序列，
+  // 与 golden_path 做集合级 P/R/F1。结构比对，不涉及文本。
+  double path_precision = 0.0;
+  double path_recall = 0.0;
+  double path_f1 = 0.0;
+
+  // 是否接受了「路径不同但合法」的替代解释。
+  // 判定 = K2 通过 + target-linked，无需额外机制。
+  bool valid_alternative_accepted = false;
+  bool matches_reference_path = false;
+
+  // certified target coverage：cov(C,O) = |R_C| / |A|。
+  // 论文 §7.2。FinReflectKG 每案 |A| = 1，故此处是二值——
+  // 这正是 architecture.md §9 说它不适合当演化期 fitness 的原因。
+  double certified_target_coverage = 0.0;
+  std::size_t anchors_total = 0;
+  std::size_t anchors_certified = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 一次运行的完整结果
+// ---------------------------------------------------------------------------
+
+struct RunResult {
+  // K2：门槛。false 时 K1 无意义（architecture.md §5：防「不推理直接猜答案」）。
+  FinalizeResult contract;  // K2
+
+  K1Components k1;
+
+  // 实际成本，逐分量。用于 Gate C 归因守恒检查：
+  //   |Σ分量 − 总 wall| / 总 wall ≤ 5%
+  double spent[kCostComponentCount] = {0.0};
+  double total_wall_ms = 0.0;
+
+  // 内部度量的实际取值。unknown 用 Score 表达，不会被压成 0。
+  struct MetricReading {
+    std::string name;
+    Score value;
+  };
+  std::vector<MetricReading> internal_metrics;
+
+  // 产出物，供 Improver 诊断与 provenance。
+  Solution solution;
+
+  // LLM_reason 的调用统计。用于核对 guidance 是否真在起作用。
+  std::size_t guidance_calls = 0;
+  std::size_t guidance_fallbacks = 0;
+  std::size_t guidance_rejected = 0;
+
+  bool completed = false;
+  bool budget_exhausted = false;
+  std::string failure_reason;  // 崩溃 / 超时 / Gate 未通过
+};
+
+// ---------------------------------------------------------------------------
+// 实例装载：接口 + 注册表
+// ---------------------------------------------------------------------------
+
+// 每种数据格式实现为衍生类并注册，核心层通过注册表分派，不写散落的格式 if/else。
+// 各变体产出同一个 Instance 中间表示，下游对格式无感知。
+//
+// 已规划的两个变体：
+//   FinReflectKgLoader —— final_master_dataset.json（555 案，19 种 pattern）
+//   SyntheticGMarkLoader —— 合成图，plant statistical GARs 与 validated controls
+// 后者是演化期主战场（architecture.md §9.1）：只有它能提供 A⁻，
+// 从而让 d_ctrl 可算、内部度量有稠密梯度。
+class InstanceLoader {
+ public:
+  virtual ~InstanceLoader() = default;
+
+  // 该 loader 能识别的路径/格式名。
+  virtual std::string format_name() const noexcept = 0;
+
+  // 装载单个实例。case_id 的语义由格式决定
+  // （FinReflectKG 是 question_id，合成图是生成的实例序号）。
+  virtual bool Load(const std::string& root, const std::string& case_id,
+                    Instance* out, std::string* error) const = 0;
+
+  // 枚举可用 case，供 split 划分使用。
+  virtual std::vector<std::string> ListCases(const std::string& root,
+                                            std::string* error) const = 0;
+
+  // 该格式的分层标签，用于按 pattern / hop_count / document_relationship 分层
+  // 切分（architecture.md：按 pattern 整体留出比按案随机切更强）。
+  struct Stratum {
+    std::string key;    // 如 "pattern" / "hop_count" / "document_relationship"
+    std::string value;  // 如 "PERSON -> Member_Of -> ORG -> Discloses -> FIN_METRIC"
+  };
+  virtual std::vector<Stratum> StrataOf(const std::string& case_id) const = 0;
+};
+
+// 注册表。加新数据格式只需衍生 + 注册一次，Kernel 与 harness 代码不动。
+class LoaderRegistry {
+ public:
+  static LoaderRegistry& Instance() noexcept;
+
+  void Register(std::unique_ptr<InstanceLoader> loader);
+
+  // 按格式名取；找不到返回 nullptr，不做猜测式 fallback——
+  // 猜错格式会让 golden 与实例错配，产生无法归因的假 fitness。
+  const InstanceLoader* Find(const std::string& format_name) const noexcept;
+
+  std::vector<std::string> format_names() const;
+
+ private:
+  LoaderRegistry() = default;
+  std::vector<std::unique_ptr<InstanceLoader>> loaders_;
+};
+
+// ---------------------------------------------------------------------------
+// Harness 入口
+// ---------------------------------------------------------------------------
+
+// 驱动一次完整评测：装载实例 → 构造 Solver → 跑 → Kernel 裁决 → 算 K1/K2。
+//
+// Solver 由工厂创建。A′ 方案下 Solver 是独立动态库，工厂负责 dlopen +
+// 取符号；Kernel 与 MatrixGraph 预编译不变，因此演化每轮只重编 Solver
+// （architecture.md §6.1 的增量编译纪律）。
+class SolverFactory {
+ public:
+  virtual ~SolverFactory() = default;
+  virtual std::unique_ptr<SolverBase> Create(const std::string& solver_path,
+                                            std::string* error) = 0;
+};
+
+class Harness {
+ public:
+  Harness() = default;
+  Harness(const Harness&) = delete;
+  Harness& operator=(const Harness&) = delete;
+  virtual ~Harness() = default;
+
+  // cold = true 时禁用 LLM 响应缓存。
+  //
+  // 演化期 fitness 测量**必须** cold（architecture.md §6.1）：热路径会让
+  // 「记住答案」变成一种伪改进。热路径只作单独对照臂报告，且必须标注为
+  // warm-cache 结果，不得当 cold-start 报。
+  virtual RunResult RunOnce(const Instance& instance, const ObjectiveSpec& obj,
+                            SolverFactory& factory,
+                            const std::string& solver_path, bool cold) = 0;
+
+  // 按 ObjectiveSpec 合成 K1 分量为单一标量（或报告 incomparable）。
+  //
+  // 返回 nullopt 表示 incomparable —— 论文 §7.2：
+  //   "An incomparable candidate leaves the incumbent unchanged."
+  // 调用方（Python 侧的 archive 选择）必须显式处理 nullopt，
+  // 不得用 value_or 降级。
+  virtual std::optional<double> ComposeFitness(const RunResult& r,
+                                              const ObjectiveSpec& obj) const = 0;
+};
+
+}  // namespace rsi::kernel
+
+#endif  // RSI_KERNEL_HARNESS_API_H_

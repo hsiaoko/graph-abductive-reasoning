@@ -1,0 +1,213 @@
+// 词汇表：整个系统共用的枚举、标识符与三值度量类型。
+//
+// 本文件只做「命名」，不含行为。所有推理语义在 language.h 与 Kernel 实现里。
+// 属于 frozen Kernel 的一部分：Solver 与 Improver 可以读、可以依赖，
+// 但不能重定义其中任何类型（architecture.md §6：Kernel API 是三个冻结点之一）。
+//
+// 术语一律对齐 docs/paper.pdf，不自创同义词。
+#ifndef RSI_KERNEL_TYPES_H_
+#define RSI_KERNEL_TYPES_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace rsi::kernel {
+
+// ---------------------------------------------------------------------------
+// 标识符
+// ---------------------------------------------------------------------------
+
+// 图里的实体。论文 §2：顶点集 V 由实体标识，属性经 FA 映射。
+using VertexId = std::int64_t;
+
+// 关系名 / 属性名 / 标签名统一用符号表下标，避免在匹配热路径上比较字符串。
+// 论文 §2 假定可数无限符号集 Ω；实现里用有限符号表 + 稳定 id。
+using SymbolId = std::int32_t;
+
+inline constexpr SymbolId kInvalidSymbol = -1;
+inline constexpr VertexId kInvalidVertex = -1;
+
+// ---------------------------------------------------------------------------
+// GAR 语言
+// ---------------------------------------------------------------------------
+
+// 规则的读法。论文 §3：三种读法决定推理步的含义。
+//
+// 为什么保留 kTrusted 即使本版 Σ_tr = ∅：Kernel 是通用的，Σ_tr 是否为空属于
+// Instance 声明（architecture.md §3），不是 Kernel 的假设。删掉这个枚举值会让
+// Kernel 与实例耦合，换数据集时就要改 Kernel —— 那正是 §11.1 要避免的。
+enum class Reading : std::uint8_t {
+  kTrusted,      // 属 Σ_tr，支持演绎蕴含
+  kStatistical,  // 经验规律，带 support/confidence/version/scope
+  kProposed,     // 仅候选，谓词与绑定待检验
+};
+
+// 谓词形式。论文 §3 只允许四种写法，similarity 是 ML 谓词的特例。
+//
+// 封闭枚举是刻意的：Solver 不能发明第五种谓词，否则 Kernel 无法求值，
+// 裁决就失去客观性（R1）。
+enum class PredicateKind : std::uint8_t {
+  kAttributeCompare,      // x.A ⊕ c
+  kAttributePairCompare,  // x.A ⊕ y.B
+  kEdge,                  // l(x, y)
+  kMl,                    // M(x, y, l)
+  kSimilarity,            // M(x, y, l) 且 l = similarity
+};
+
+enum class CompareOp : std::uint8_t {
+  kEq,
+  kNe,
+  kLt,
+  kLe,
+  kGt,
+  kGe,
+};
+
+// ---------------------------------------------------------------------------
+// 裁决
+// ---------------------------------------------------------------------------
+
+// 应用级状态。论文 §6.2「Evaluation states」。
+//
+// 注意 kLocallyChecked 不是第四种裁决，只是中间态：
+// 「Assembly makes an application certified only after every derived premise
+//  has a current DAG certificate and the entire dependency closure is accepted.」
+enum class ApplicationState : std::uint8_t {
+  kUnchecked,
+  kLocallyChecked,
+  kRefuted,
+  kUnresolved,
+  kCertified,
+};
+
+// 裁决决定。论文 §6 输出：Accept / Reject / Revise / Pending。
+enum class Decision : std::uint8_t {
+  kAccept,
+  kReject,
+  kRevise,
+  kPending,
+};
+
+// Reject 的成因。论文要求裁决记录保留成因，且区分「逻辑反驳」与「预算内未选中」：
+// 「A pruned rejection records that the candidate was not selected under the
+//  declared quality and budget policy; it may reduce candidate recall.」
+enum class RejectCause : std::uint8_t {
+  kRefuted,        // 有效性反驳（模板被拒或穷尽匹配无有效应用）
+  kPruned,         // 质量/beam 剪枝，非逻辑反驳
+  kAssetViolation, // trusted 规则出现反例 → 资产版本违规，不静默改写
+};
+
+// 五类 objection。论文 §6.2。
+//
+// 这是 Kernel 会检查的封闭集合。Solver 可以发明新的构造与排序方式，
+// 但不能发明第六类 —— 那需要 Kernel 支持，走 architecture.md §11.1 的人工路径。
+enum class ObjectionKind : std::uint8_t {
+  kPremise,        // 某个未检验前提是假的
+  kBinding,        // 提议的匹配或 ground 结论无效
+  kCounterexample, // 规则在结论已知为假处触发
+  kControl,        // motif 也匹配到已验证的负控制
+  kRival,          // 另一条已认证链解释同一目标
+};
+
+// ---------------------------------------------------------------------------
+// 三值度量
+// ---------------------------------------------------------------------------
+
+// 度量结果的三态。
+//
+// 为什么不用 std::optional<double>：optional 在调用点极易被 value_or(0.0)
+// 悄悄降级成 0，而论文明确禁止这件事——
+//   "Without validated controls, d_ctrl is unknown, not zero."
+//   "If any component of Q_s is unknown, Q_s is unknown."
+//   "Unknown quality is not treated as zero."
+// 因此本类型不提供到 double 的隐式转换，取值只能经 as_optional()，
+// 且合并规则由 CombineScore 统一实现「任一 unknown → 整体 unknown」。
+//
+// kError 与 kUnknown 必须分开：unknown 是「证据不足，合法状态，对应 Pending」，
+// error 是「度量自身实现有缺陷」，属需要上报的故障，不能当成合法的未知。
+enum class ScoreState : std::uint8_t {
+  kValue,
+  kUnknown,
+  kError,
+};
+
+class Score {
+ public:
+  Score() noexcept : state_(ScoreState::kUnknown), value_(0.0) {}
+
+  static Score Unknown() noexcept { return Score(); }
+
+  static Score Error() noexcept {
+    Score s;
+    s.state_ = ScoreState::kError;
+    return s;
+  }
+
+  // 值域 [0, 1]。论文：a known score lies in [0,1]。
+  // 越界视为实现缺陷，返回 Error 而不是夹取——夹取会掩盖 bug。
+  static Score Value(double v) noexcept {
+    Score s;
+    if (!(v >= 0.0 && v <= 1.0)) {
+      s.state_ = ScoreState::kError;
+      return s;
+    }
+    s.state_ = ScoreState::kValue;
+    s.value_ = v;
+    return s;
+  }
+
+  ScoreState state() const noexcept { return state_; }
+  bool known() const noexcept { return state_ == ScoreState::kValue; }
+  bool is_error() const noexcept { return state_ == ScoreState::kError; }
+
+  // 唯一的取值途径。调用方必须显式处理 nullopt。
+  std::optional<double> as_optional() const noexcept {
+    if (state_ != ScoreState::kValue) return std::nullopt;
+    return value_;
+  }
+
+ private:
+  ScoreState state_;
+  double value_;
+};
+
+// 论文的 unknown 传播规则：任一分量 unknown → 整体 unknown。
+// error 优先于 unknown 上报，因为 error 意味着实现缺陷，会掩盖真实状态。
+inline Score CombineLinear(double alpha, const Score& a, double beta,
+                           const Score& b) noexcept {
+  if (a.is_error() || b.is_error()) return Score::Error();
+  const auto va = a.as_optional();
+  const auto vb = b.as_optional();
+  if (!va.has_value() || !vb.has_value()) return Score::Unknown();
+  return Score::Value(alpha * *va + beta * *vb);
+}
+
+// ---------------------------------------------------------------------------
+// 预算与成本
+// ---------------------------------------------------------------------------
+
+// 预算向量的分量。论文 §4：「The vector B bounds graph operations, model calls,
+// and elapsed time」，且按分量比较。
+//
+// 分量必须与实际计费点一一对应，否则 architecture.md §8.2 的 Gate C
+// （成本归因守恒）无法成立。GARAgent 曾把 HDC encode 记进 generation 而非
+// score，导致一次误诊并回退了一个方向——新增计费项时要同步更新这里。
+enum class CostComponent : std::uint8_t {
+  kGraphOp,        // 图操作：匹配扩展、邻居枚举
+  kModelCall,      // LLM_reason 调用（计入 B；LLM_author 不计入）
+  kPredicateEval,  // 谓词求值，含 ML/similarity
+  kCertificate,    // 证书组装与依赖闭包检查
+  kInvalidation,   // Invalidate 及其幂等重开
+  kWall,           // 墙钟时间
+};
+
+inline constexpr std::size_t kCostComponentCount = 6;
+
+const char* CostComponentName(CostComponent c) noexcept;
+
+}  // namespace rsi::kernel
+
+#endif  // RSI_KERNEL_TYPES_H_
