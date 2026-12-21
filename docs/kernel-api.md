@@ -153,7 +153,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 | # | 检查 | 当前结果 |
 |---|---|---|
-| 1 | 八个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
+| 1 | 十个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
 | 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
 | 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
 | 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
@@ -162,8 +162,9 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 7 | `Graph` / `SymbolTable` 行为测试 | GREEN（43 条断言） |
 | 8 | `ClaimTextCoverage` 行为测试 | GREEN（16 条断言） |
 | 9 | `CpuMatchQuery` 行为测试 | GREEN（36 条断言） |
+| 10 | `CertificateStore` 行为测试 | GREEN（33 条断言） |
 
-合计 116 条断言。
+合计 149 条断言。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -175,14 +176,16 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `GetAttribute` 改成缺失时 `*out = 0.0; return true` | 第 7 项 RED，**3 条断言 FAIL**，退出码 **1** |
 | `ClaimTextCoverage` 改成区间长度求和而非并集 | 第 8 项 RED，重叠区间用例得到 **1.5000** 对期望 1.0000，退出码 **1** |
 | `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
+| `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-四条值得记的细节：
+五条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
 4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
+5. 第 10 项写测试时我自己犯了两次错，都是**测试错而不是实现错**：一是 `app_child` 没登记就去 Certify，导致它在第一步就被拒、根本没走到派生前提那条检查（假通过）；二是漏算了另一条也依赖 `stake(0,1)` 的证书，把撤销数写成 2 而实际是 3。两处都靠 RED 暴露。
 
 脚本里「编译 + 运行 + 数断言」的逻辑已抽成 `run_unit_test` 函数，新增单元测试只需一行调用。测试的契约是：`main` 用退出码表示成败，逐条断言以 `^  ok` / `^  FAIL` 前缀输出。
 
@@ -201,11 +204,13 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - ~~MatrixGraph 构建~~ → `lib/libmatrixgraph_core.a`（96 MB，28 个 target，0 error）。`GARDeduce::Run` 与 `SetGraph` 符号已定义，6 个 kernel launcher 的定义与引用一一配对，可链接
 - ~~frozen 参数暂定值~~ → `params.h`
 - ~~`MatchQuery` 的 CPU 后端~~ → `kernel/src/match_query_cpu.cc` + `match_query_cpu.h`，rooted 同态枚举、θ 部分绑定、四种谓词求值、预算截断、三值原子语义，36 条断言，pin 第 9 项。详见 §8
+- ~~证书组装与裁决状态机~~ → `kernel/src/certificate.cc` + `certificate.h`，自下而上 Certify、链级 AssembleChain（无环 / target-linkage / 叶属 E_O）、Invalidate 传递撤销与幂等、Replay，33 条断言，pin 第 10 项。详见 §9
+- ~~谓词求值抽出共享~~ → `kernel/src/predicate.cc` + `predicate.h`，匹配器与证书器共用一套三值语义，避免两处判据漂移
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
-1. **Kernel 的证书组装与裁决状态机**。三态（locally checked / refuted / unresolved / certified）、DAG 无环与 target-linkage 检查、依赖失效传播。K2 依赖它。
-2. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
+1. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
+2. **`SolverApi` 的 Kernel 侧实现**：把 `Ground` / `Check` / `Certify` / `Assemble` / `Charge` / `Finalize` / `RequestGuidance` 接到已有的 `Graph`、`CpuMatchQuery`、`CertificateStore` 上，并实现账本与 K1/K2。
 3. **最笨的 Solver v0**。手写，只为打通端到端。它是 G1 的基线变体。
 4. **G1 / G2 / G3 三道门槛**（architecture.md §14.1）。G1 的判据是 `entity_coverage` 的变体间方差，只需要 golden，**不需要负控制**。
 5. **`SyntheticGMarkLoader`**。排在 G1 之后，因为它提供的是 `A⁻`（让 `d_ctrl` 可算、内部质量度量有梯度），而 G1 用不到。**但它是演化期的主战场，Improver 开工前必须有。**
@@ -336,3 +341,53 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - **CUDA 12.6 的 nvcc 拒绝 gcc 14**（`gcc versions later than 13 are not supported`），与 MatrixGraph README 要求的 g++-14 直接矛盾。GARAgent 的构建缓存显示它实际用 `/usr/local/gcc-12.4`。本机用 **g++-13** configure 成功
 - `CUDA_ARCHITECTURES=86`（4× RTX 3090），默认 `sm_70` 不对
 - 嵌套子模块三个 HTTPS URL 在本机 `gnutls_handshake` 失败。**`insteadOf` 写在 MatrixGraph 自己的 local config 里不生效**，嵌套子模块的 clone 读上层仓库的 config；改用 `git config --local submodule.<name>.url git@github.com:...` 显式覆盖后 init 成功
+
+---
+
+## 9. 证书存储的五个设计决定
+
+### 9.1 `Certify` 核对 application_id 的来源
+
+`CertifyRequest` 用 `application_id` 引用 `Ground` 的产出，而不是重新提交 grounding。`RegisterGroundedApplication` 登记合法应用，`Certify` 核对 id 已登记且 grounding 与登记时一致（顺序无关比较，因为绑定是映射，`entries` 顺序不携带信息）。
+
+没有这一步，Solver 可以凭空造一个 id 并为任意绑定申请证书。那等于绕过「匹配由 Kernel 执行」这条 R1，而且绕得很安静：证书看起来完全合法。
+
+### 9.2 叶前提必须属于 E_O
+
+论文 §3.3 要求掩掉目标事实 F 及其 provenance 依赖项，剩下的是 E_O。`Certify` 逐个核对 `leaf_premises ⊆ E_O`，不在里面就拒绝。
+
+这道检查防的是「用结论解释结论」：如果链的叶前提就是被解释的目标事实本身，那么这条链在形式上完整、在语义上是循环。它不会触发任何别的检查，因为每一步局部看都合法。负向测试第 10 项注入的就是去掉这道检查。
+
+### 9.3 `VerifyGrounding` 由 Certify 与 Replay 共用
+
+两者问的是同一个问题：「这条证书声称的匹配在当前图版本上是否仍然成立」。分两处写会让「认证时通过、重放时不通过」（或反之）成为可能，而那正是 K2 要防的。
+
+它返回四态之一。属性缺失或存在不可求值原子 → `kUnresolved`；有原子为假 → `kRefuted`；全部为真 → `kLocallyChecked`。**不可求值走 `kUnresolved` 而不是 `kRefuted`**，因为论文的规定是「Unavailable evidence or an unfinished check leaves it unresolved」，而 refuted 需要正面的反证。
+
+### 9.4 两个不可达分支的处理方式不同
+
+**`state != kCertified` 且未撤销**：不可达，因为 `Certify` 建节点时只写 `kCertified`，而 `Invalidate` 必然同时写 `invalidated_by`。第一版把它降级成 `unresolved` 返回，那是错的：`unresolved` 在论文里是「证据不可得」的**合法状态**，用它掩盖内部不变量破坏会让一个 bug 看起来像一次正常的证据不足。改成显式的契约违反（`ok = false`）。
+
+**依赖闭包中的环**：同样不可达，因为 `Certify` 要求派生前提在调用时就已 certified，证书 id 因此严格单调递增。但这一条**保留**，理由是它同时提供遍历的终止保证，且论文把 acyclic 列为证书的必需性质。测试里有一条断言盯着单调性（`parent_cert.id > leaf_cert.id`），那是这个不可达性唯一可测的形式。
+
+两者的区别在于：前者的错误处理会**掩盖** bug，后者的检查只是**多余**。多余的检查可以留，掩盖性的错误处理必须去掉。
+
+### 9.5 失效传播用两个反向索引
+
+`dependents_`（字符串 cause → 证书下标）与 `premise_dependents_`（证书 id → 证书下标）。分开是因为键类型不同，且传播要同时沿两种边走：被撤销的叶前提走前者，被撤销的证书走后者。
+
+没有索引就要全表扫描并对每个节点递归查依赖，在证书数量随演化轮次增长时是平方级。
+
+三个性质都有断言：
+
+- **传递性**：撤销 `stake(0,1)` 会连带撤销依赖它的证书，以及依赖那条证书的证书（测试里是 3 条）
+- **sibling 保留**：依赖 `discloses(1,2)` 的独立分支不受影响。论文要求「preserve unaffected siblings」，全部清空会让一次局部反驳的代价被放大到整棵树
+- **幂等**：对同一 cause 重复调用返回 0。否则重复调用会让账本重复收费，并让「撤销了多少」这个诊断量失去意义
+
+被撤销的节点**保留而不删除**，`invalidated_by` 记录成因。裁决记录 D 需要能回答「这条为什么被撤」，删掉就答不了。`state()` 对已撤销的证书返回 `kUnchecked`，即它不再授予任何状态。
+
+### 9.6 一个已知的 API 陷阱
+
+`Find` 返回 `const CertificateNode*`，而 `nodes_` 是 `vector`。下一次 `Certify` 可能触发扩容，届时所有已返回的指针悬垂。头文件里写明了「返回的指针在下一次 Certify 之前有效」。
+
+这是 C++ 里典型的静默悬垂：不报错，只是读到已被释放的内存。若日后这个指针需要跨越 `Certify` 持有，应改成返回拷贝或返回下标。目前没有这样的调用方，所以先留引用语义并写明约束。

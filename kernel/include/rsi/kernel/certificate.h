@@ -80,6 +80,10 @@ class CertificateStore {
   std::size_t Invalidate(const std::string& cause);
 
   ApplicationState state(CertificateRef ref) const;
+
+  // 返回的指针在**下一次 Certify 之前**有效。nodes_ 是 vector，
+  // Certify 会 push_back 并可能触发扩容，届时所有已返回的指针悬垂。
+  // 需要跨越 Certify 持有信息时应拷贝 CertificateNode。
   const CertificateNode* Find(CertificateRef ref) const;
   std::size_t size() const noexcept { return nodes_.size(); }
 
@@ -115,6 +119,12 @@ class CertificateStore {
   // 没有这个索引，Invalidate 就要全表扫描 nodes_ 并对每个节点递归查依赖，
   // 在证书数量随演化轮次增长时是平方级。
   std::unordered_map<std::string, std::vector<std::size_t>> dependents_;
+
+  // 证书 → 以它为派生前提的证书下标。
+  // 与 dependents_ 分开，因为键的类型不同（一个是字符串标识，一个是证书 id），
+  // 且失效传播要同时沿两种边走：被撤销的叶前提走 dependents_，
+  // 被撤销的证书走这里。
+  std::unordered_map<std::int64_t, std::vector<std::size_t>> premise_dependents_;
 
   std::int64_t next_id_ = 0;
   std::int64_t next_order_ = 0;

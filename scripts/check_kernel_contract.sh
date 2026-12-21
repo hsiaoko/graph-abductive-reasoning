@@ -52,7 +52,7 @@ echo "Kernel 契约 pin（$CXX $STD）"
 # --- 1. 每个头文件自包含 ---------------------------------------------------
 # 生成代码只 include 它需要的那一个头文件，因此每个头都必须能独立编译。
 echo
-echo "[1/9] 头文件自包含"
+echo "[1/10] 头文件自包含"
 for h in "$INCLUDE_DIR"/*.h; do
   name=$(basename "$h")
   if out=$($CXX $STD $WARN $INC -fsyntax-only -x c++ "$h" 2>&1); then
@@ -67,7 +67,7 @@ done
 # 证明 SolverBase / SolverApi / Metric 的签名可被外部实现，
 # 且论文度量 a_obs 能用 MatchQuery 写出来（契约可实现性）。
 echo
-echo "[2/9] 契约探针编译链接"
+echo "[2/10] 契约探针编译链接"
 if out=$($CXX $STD $WARN -Wpedantic $INC -o "$BIN" "$PROBE" 2>&1); then
   pass "编译链接"
 else
@@ -78,7 +78,7 @@ fi
 # --- 3. 探针运行期断言 ---------------------------------------------------
 # main 的退出码即断言：缺能力时走 Error 而非静默 0，且 Error 不携带数值。
 echo
-echo "[3/9] 探针运行期断言"
+echo "[3/10] 探针运行期断言"
 if [ -x "$BIN" ]; then
   if "$BIN"; then
     pass "6 条断言（退出码 0）"
@@ -93,7 +93,7 @@ fi
 # R3 要求演化空间不得看见 golden label。隔离靠「不提供」而非约定，
 # 因此这条必须机械核对：harness_api.h 在探针 include 树中出现次数须为 0。
 echo
-echo "[4/9] include 边界（R3 capability 隔离）"
+echo "[4/10] include 边界（R3 capability 隔离）"
 count=$($CXX $STD $INC -H -fsyntax-only "$PROBE" 2>&1 | grep -c "$GOLDEN_HEADER")
 if [ "$count" -eq 0 ]; then
   pass "探针 include 树中 $GOLDEN_HEADER 出现 0 次"
@@ -105,7 +105,7 @@ fi
 # 第 4 项查的是当前探针；这一项查的是规则本身，覆盖将来 LLM 生成的 Solver。
 # Gate A 的静态校验以此为依据：只需查 include 列表，不需要数据流分析。
 echo
-echo "[5/9] solver/ include 规则"
+echo "[5/10] solver/ include 规则"
 if [ -d solver ]; then
   hits=$(grep -rln "rsi/kernel/$GOLDEN_HEADER" solver/ 2>/dev/null)
   if [ -z "$hits" ]; then
@@ -123,7 +123,7 @@ fi
 # 每条检查配一个「只破坏这一个字段」的用例；缺了这一步，
 # 一个恒返回 false 的实现也能通过除基线外的所有断言。
 echo
-echo "[6/9] ValidateInstance 行为测试"
+echo "[6/10] ValidateInstance 行为测试"
 run_unit_test "ValidateInstance" \
   kernel/src/validate_instance.cc kernel/tests/validate_instance_test.cc
 
@@ -131,14 +131,14 @@ run_unit_test "ValidateInstance" \
 # 覆盖两条论文要求的语义：属性缺失必须与「值为 0」区分（附录 B），
 # 以及边按 (src,dst) 排序（HasEdge 二分与 MatrixGraph SetGraph 的共同前提）。
 echo
-echo "[7/9] Graph / SymbolTable 行为测试"
+echo "[7/10] Graph / SymbolTable 行为测试"
 run_unit_test "Graph" kernel/src/graph.cc kernel/tests/graph_test.cc
 
 # --- 8. 答案文本覆盖率的行为测试 ------------------------------------------
 # 堵住 K2 的一个具体洞：前四条检查只约束已注册的 claim，
 # 所以注册零条 claim 就能让它们空转通过，而 text 里可以写任何东西。
 echo
-echo "[8/9] ClaimTextCoverage 行为测试"
+echo "[8/10] ClaimTextCoverage 行为测试"
 run_unit_test "ClaimTextCoverage" \
   kernel/src/answer_coverage.cc kernel/tests/answer_coverage_test.cc
 
@@ -146,10 +146,19 @@ run_unit_test "ClaimTextCoverage" \
 # 重点覆盖「算错也不报错」的语义：属性缺失的三值处理、不可求值必须报
 # kUnevaluable 而非当成 false、否定边原子不得用于候选生成、预算截断的标记。
 echo
-echo "[9/9] CpuMatchQuery 行为测试"
+echo "[9/10] CpuMatchQuery 行为测试"
 run_unit_test "CpuMatchQuery" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/match_query_cpu.cc \
   kernel/tests/match_query_test.cc
+
+# --- 10. 证书存储与裁决状态机的行为测试 -----------------------------------
+# 覆盖那些「错了也不报错」的不变量：未登记的 application_id、叶前提不属 E_O、
+# 派生前提未 certified、Invalidate 的传递性与幂等性、sibling 保留。
+echo
+echo "[10/10] CertificateStore 行为测试"
+run_unit_test "CertificateStore" \
+  kernel/src/graph.cc kernel/src/predicate.cc kernel/src/certificate.cc \
+  kernel/tests/certificate_test.cc
 
 echo
 rm -f "$BIN"
