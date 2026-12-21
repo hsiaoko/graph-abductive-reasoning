@@ -128,15 +128,16 @@ class ProbeSolver final : public k::SolverBase {
     (void)ledger.reserved_remaining(k::CostComponent::kWall);
     const bool exhausted = ledger.search_budget_exhausted();
 
+    // StateView 只给 Kernel 拥有的事实（证书与裁决计数、guidance 计数、
+    // 调用次数）。队列长度与候选池属 Solver 自己的 Λ，直接读自己持有的状态。
     const k::StateView& state = api.state();
-    (void)state.support_queue_size();
-    (void)state.attack_queue_size();
-    (void)state.open_goal_count();
-    for (std::size_t i = 0; i < state.channel_count(); ++i) {
-      (void)state.channel_stats(i).validated;
-    }
+    (void)state.count_by_state(k::ApplicationState::kCertified);
+    (void)state.invalidated_count();
+    (void)state.adjudication_count(k::ObjectionKind::kControl);
+    (void)state.ground_calls();
     // fallback 计数是判断 guidance 是否真起作用的关键：非零时不能声称
     // 模型排序带来了收益（GARAgent jev_guide.md 已记录该陷阱）。
+    // 由 Kernel 计数而非 Solver 上报，否则少报 fallbacks 就能伪造收益。
     (void)state.guidance_fallbacks();
 
     k::Solution solution;

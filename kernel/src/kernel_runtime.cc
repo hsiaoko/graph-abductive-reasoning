@@ -1,0 +1,459 @@
+#include "rsi/kernel/kernel_runtime.h"
+
+#include <unordered_map>
+#include <utility>
+#include <variant>
+
+#include "rsi/kernel/params.h"
+#include "rsi/kernel/predicate.h"
+
+namespace rsi::kernel {
+
+// ---------------------------------------------------------------------------
+// SchemaView 实现
+// ---------------------------------------------------------------------------
+
+class KernelRuntime::SchemaImpl final : public SchemaView {
+ public:
+  SchemaImpl(const Graph& graph, const SymbolTable& symbols)
+      : graph_(graph), symbols_(symbols) {}
+
+  std::vector<SymbolId> vertex_types() const override {
+    return graph_.vertex_labels();
+  }
+  std::vector<SymbolId> edge_types() const override {
+    return graph_.edge_labels();
+  }
+
+  // Graph 的属性列是全局的、不按顶点类型分列，所以这里对任何 vertex_type
+  // 都返回全部已声明列。见 solver_api.h 中该方法的注释。
+  std::vector<SymbolId> attributes_of(SymbolId /*vertex_type*/) const override {
+    std::vector<SymbolId> out;
+    for (const AttributeColumn& col : graph_.attributes()) {
+      out.push_back(col.name);
+    }
+    return out;
+  }
+
+  AttributeKind attribute_kind(SymbolId attribute) const override {
+    const AttributeColumn* col = graph_.FindAttribute(attribute);
+    // 未声明的列返回 kNumeric 而不是报错：这是给 LLM 看的 schema 视图，
+    // 而「不存在」已经由 attributes_of 不包含它来表达。
+    if (col == nullptr) return AttributeKind::kNumeric;
+    return col->kind;
+  }
+
+  // 本版没有 ML 注册表，返回空。返回空而不是造一个假条目，
+  // 因为 declared inventory 为空时 LLM 就不该提出 M(x,y,l) 谓词，
+  // 而提出后也会被判 kUnevaluable。
+  std::vector<MlEntry> ml_inventory() const override { return {}; }
+
+  std::int64_t vertex_count() const override {
+    return static_cast<std::int64_t>(graph_.vertex_count());
+  }
+  std::int64_t edge_count() const override {
+    return static_cast<std::int64_t>(graph_.edge_count());
+  }
+  SymbolId graph_version() const override { return graph_.graph_version(); }
+  std::string symbol_name(SymbolId id) const override {
+    return std::string(symbols_.Name(id));
+  }
+
+ private:
+  const Graph& graph_;
+  const SymbolTable& symbols_;
+};
+
+// ---------------------------------------------------------------------------
+// StateView 实现
+// ---------------------------------------------------------------------------
+
+class KernelRuntime::StateImpl final : public StateView {
+ public:
+  StateImpl(const CertificateStore& store, const KernelRuntime& runtime)
+      : store_(store), runtime_(runtime) {}
+
+  std::size_t certificate_count() const override { return store_.size(); }
+
+  std::size_t count_by_state(ApplicationState wanted) const override {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < store_.size(); ++i) {
+      // CertificateStore 没有暴露按下标遍历的接口，这里经 Find 逐个查。
+      // 证书数量在单轮推理内是个位到几百，线性扫描可接受；
+      // 若日后成为热点，应给 store 加一个迭代接口而不是在这里缓存。
+      const CertificateNode* node = store_.Find(CertificateRef{
+          static_cast<std::int64_t>(i)});
+      if (node != nullptr && store_.state(CertificateRef{
+                                 static_cast<std::int64_t>(i)}) == wanted) {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  std::size_t invalidated_count() const override {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < store_.size(); ++i) {
+      const CertificateNode* node =
+          store_.Find(CertificateRef{static_cast<std::int64_t>(i)});
+      if (node != nullptr && !node->invalidated_by.empty()) ++n;
+    }
+    return n;
+  }
+
+  // 裁决记录 D 由 harness 在 Finalize 后聚合，运行中 Kernel 只记调用计数。
+  // 返回 0 而不是猜测：一个假的计数比一个明显缺失的计数更危险。
+  std::size_t adjudication_count(ObjectionKind /*kind*/) const override {
+    return 0;
+  }
+
+  std::size_t guidance_calls() const override { return runtime_.guidance_calls_; }
+  std::size_t guidance_fallbacks() const override {
+    return runtime_.guidance_fallbacks_;
+  }
+  std::size_t guidance_rejected() const override {
+    return runtime_.guidance_rejected_;
+  }
+  std::size_t ground_calls() const override { return runtime_.ground_calls_; }
+  std::size_t check_calls() const override { return runtime_.check_calls_; }
+
+ private:
+  const CertificateStore& store_;
+  const KernelRuntime& runtime_;
+};
+
+// ---------------------------------------------------------------------------
+// KernelRuntime
+// ---------------------------------------------------------------------------
+
+KernelRuntime::KernelRuntime(Deps deps) : deps_(std::move(deps)) {
+  schema_impl_ = std::make_unique<SchemaImpl>(*deps_.graph, *deps_.symbols);
+  state_impl_ =
+      std::make_unique<StateImpl>(*deps_.certificates, *this);
+}
+
+KernelRuntime::~KernelRuntime() = default;
+
+const SchemaView& KernelRuntime::schema() const noexcept {
+  return *schema_impl_;
+}
+
+const LedgerView& KernelRuntime::ledger() const noexcept {
+  return *deps_.ledger;
+}
+
+const StateView& KernelRuntime::state() const noexcept {
+  return *state_impl_;
+}
+
+GroundingResult KernelRuntime::Ground(const Motif& motif) {
+  GroundingResult out;
+  ++ground_calls_;
+
+  auto fail = [&out](const std::string& reason) {
+    out.ok = false;
+    out.reason = reason;
+    return out;
+  };
+  if (deps_.graph == nullptr || deps_.certificates == nullptr) {
+    return fail("KernelRuntime 依赖未装配");
+  }
+
+  const Pattern& pattern = motif.rule.pattern;
+  if (pattern.root_var < 0 ||
+      static_cast<std::size_t>(pattern.root_var) >= pattern.query_vars.size()) {
+    return fail("motif 的 root_var 越界");
+  }
+  // Ground 需要一个 rooted motif：论文的 A(μ) 是「与 θ 一致的完整 grounding」
+  // 的集合，而枚举必须从一个确定的根出发。提议流程里模板先绑定到观测锚点
+  // 才成为 motif，因此到这一步根必然已绑定；未绑定说明调用方跳过了绑定。
+  const auto root = motif.theta.Lookup(pattern.root_var);
+  if (!root.has_value()) {
+    return fail("motif 未绑定根变量；Ground 需要一个 rooted motif");
+  }
+
+  const EnumerationResult enumerated =
+      EnumerateRootedMatches(*deps_.graph, pattern, motif.theta, *root,
+                             deps_.match_options, /*collect=*/true);
+
+  out.matching_exhaustive = (enumerated.status == MatchStatus::kComplete);
+  if (enumerated.status == MatchStatus::kUnevaluable) {
+    return fail("模式含不可求值的谓词（ML 谓词未注册 / 属性列未声明 / "
+                "类别属性上用序比较 / 常量无法解析）");
+  }
+
+  out.applications.reserve(enumerated.hits.size());
+  for (const MatchHit& hit : enumerated.hits) {
+    GroundingResult::Application app;
+    app.application_id = "app_" + std::to_string(next_application_id_++);
+    app.binding = hit.grounding;
+    // 论文的三态映射：通过检查 = locally checked；假前提或无效绑定 = refuted；
+    // 证据不可得或检查未完成 = unresolved。MatchHit::x_unknown 用来区分后两者，
+    // 因为二者后果不同——refuted 触发依赖失效传播，unresolved 只是挂起。
+    if (hit.satisfies_x) {
+      app.state = ApplicationState::kLocallyChecked;
+    } else if (hit.x_unknown) {
+      app.state = ApplicationState::kUnresolved;
+    } else {
+      app.state = ApplicationState::kRefuted;
+    }
+    // 登记进 CertificateStore，使后续 Certify 能核对来源。
+    // 只有 locally checked 的应用值得登记：refuted 的登记了也发不出证书，
+    // unresolved 的等证据到位后会由新一轮 Ground 重新产出。
+    if (app.state == ApplicationState::kLocallyChecked) {
+      deps_.certificates->RegisterGroundedApplication(app.application_id, motif,
+                                                      app.binding);
+    }
+    out.applications.push_back(std::move(app));
+  }
+
+  out.ok = true;
+  return out;
+}
+
+CheckResult KernelRuntime::Check(const Objection& objection) {
+  CheckResult out;
+  ++check_calls_;
+
+  // 统一契约：objection.assertion 里的原子是**若全部成立则该 objection 成立**
+  // 的条件。这样 Kernel 不需要为五种 objection 各写一套语义，
+  // 而 Challenge Agent 构造 objection 时已经把「什么算反驳」编码进了断言。
+  //
+  // 裁决权仍在 Kernel：Solver 只能提出断言，判定由 EvalAtom 做。
+  switch (objection.kind) {
+    case ObjectionKind::kPremise:
+    case ObjectionKind::kBinding:
+    case ObjectionKind::kCounterexample:
+      break;
+    case ObjectionKind::kControl:
+    case ObjectionKind::kRival:
+      // 这两类需要 Kernel 侧尚未建成的支持：kControl 需要按 motif 遍历
+      // A⁻_vis 并统计（d_ctrl 的同一次计算），kRival 需要在已认证链集合里
+      // 查同根不同依赖集的链。返回 kUnavailable 而不是 kRefuted——
+      // 论文规定「An unresolved objection cannot count as a successful
+      // defense of the candidate」，把未实现报成「反驳失败」会让候选
+      // 白拿一次成功防御。
+      out.ok = true;
+      out.witness.verdict = WitnessVerdict::kUnavailable;
+      out.decision = Decision::kPending;
+      out.reason = "该 objection 类型所需的 Kernel 支持尚未实现";
+      return out;
+  }
+
+  if (deps_.graph == nullptr) {
+    out.ok = false;
+    out.reason = "KernelRuntime 依赖未装配";
+    return out;
+  }
+
+  bool all_true = true;
+  for (const Atom& atom : objection.assertion) {
+    AtomTruth truth = AtomTruth::kUnknown;
+    if (!EvalAtom(*deps_.graph, atom, objection.binding, &truth)) {
+      out.ok = true;
+      out.witness.verdict = WitnessVerdict::kUnavailable;
+      out.decision = Decision::kPending;
+      out.reason = "objection 含不可求值的原子";
+      return out;
+    }
+    const AtomTruth effective = atom.negated ? NegateTruth(truth) : truth;
+    if (effective == AtomTruth::kUnknown) {
+      out.ok = true;
+      out.witness.verdict = WitnessVerdict::kUnavailable;
+      out.decision = Decision::kPending;
+      out.reason = "证据不可得，objection 与应用同时挂起";
+      return out;
+    }
+    if (effective != AtomTruth::kTrue) all_true = false;
+  }
+
+  out.ok = true;
+  out.witness.evidence = objection.binding;
+  if (all_true) {
+    // objection 成立：按类型决定后果。
+    out.witness.verdict = WitnessVerdict::kValidated;
+    out.decision = Decision::kReject;
+    out.cause = RejectCause::kRefuted;
+  } else {
+    // objection 不成立，候选完好。论文：「A refuted objection has no force
+    // and leaves the candidate intact.」
+    out.witness.verdict = WitnessVerdict::kRefuted;
+    out.decision = Decision::kAccept;
+  }
+  return out;
+}
+
+CertifyResult KernelRuntime::Certify(const CertifyRequest& request) {
+  return deps_.certificates->Certify(request);
+}
+
+AssembleResult KernelRuntime::Assemble(const Chain& chain) {
+  AssembleResult out;
+  std::string reason;
+  if (deps_.certificates->AssembleChain(chain, &reason)) {
+    out.ok = true;
+    out.state = ApplicationState::kCertified;
+    // 链级证书复用最后一个 step 的 ref 作为链的标识。
+    // 链本身不是新证书，它的合法性来自闭包内每个节点已 certified。
+    out.certificate = chain.steps.empty() ? CertificateRef{} : chain.steps.back();
+    return out;
+  }
+  out.ok = false;
+  out.reason = reason;
+  return out;
+}
+
+void KernelRuntime::Invalidate(const std::string& cause) {
+  last_invalidated_ = deps_.certificates->Invalidate(cause);
+  // 失效传播本身要计费：论文 §4 把 invalidation 列为 ledger 的一个收费项。
+  // 不计费的话，一个频繁触发失效的 Solver 可以把成本藏在这个动作里。
+  if (deps_.ledger != nullptr && last_invalidated_ > 0) {
+    deps_.ledger->Charge(CostComponent::kInvalidation,
+                         static_cast<double>(last_invalidated_));
+  }
+}
+
+bool KernelRuntime::Charge(CostComponent component, double amount) {
+  return deps_.ledger->Charge(component, amount);
+}
+
+bool KernelRuntime::ChargeFinalization(CostComponent component, double amount) {
+  return deps_.ledger->ChargeFinalization(component, amount);
+}
+
+FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
+  FinalizeResult out;
+  auto violate = [&out](const std::string& msg) {
+    out.violations.push_back(msg);
+  };
+
+  // --- 1. Claims(a) ⊆ Facts(C) ---
+  // 每条断言必须引用一个存在、未撤销、且状态为 certified 的证书。
+  out.claims_backed_by_certificates = true;
+  for (const Answer::Claim& claim : solution.answer.claims) {
+    const CertificateNode* node = deps_.certificates->Find(claim.certificate);
+    if (node == nullptr) {
+      out.claims_backed_by_certificates = false;
+      violate("断言引用了不存在的证书");
+      continue;
+    }
+    if (deps_.certificates->state(claim.certificate) !=
+        ApplicationState::kCertified) {
+      out.claims_backed_by_certificates = false;
+      violate("断言引用的证书不是 certified（可能已撤销）");
+    }
+  }
+
+  // --- 2. 读法未被升级 ---
+  // Σ_tr = ∅ 时任何 kTrusted 读法都是把经验规律说成演绎蕴含。
+  out.readings_preserved = true;
+  for (const Answer::Claim& claim : solution.answer.claims) {
+    if (deps_.trusted_rules_empty && claim.reading == Reading::kTrusted) {
+      out.readings_preserved = false;
+      violate("Σ_tr 为空却出现 kTrusted 读法的断言");
+    }
+    const CertificateNode* node = deps_.certificates->Find(claim.certificate);
+    if (node == nullptr) continue;
+    // 断言声称的读法不得强于底层规则的读法。
+    // kProposed < kStatistical < kTrusted，因此数值比较即可。
+    if (static_cast<std::uint8_t>(claim.reading) >
+        static_cast<std::uint8_t>(node->motif.rule.reading)) {
+      out.readings_preserved = false;
+      violate("断言读法强于其证书所依据规则的读法");
+    }
+  }
+
+  // --- 3. 有 certified rival 时不得声称机制唯一 ---
+  out.rival_uniqueness_respected = true;
+  if (solution.answer.claims_unique_mechanism) {
+    for (const AdjudicationEntry& entry : solution.adjudication) {
+      if (entry.kind == ObjectionKind::kRival &&
+          entry.state == ApplicationState::kCertified) {
+        out.rival_uniqueness_respected = false;
+        violate("存在 certified rival 却声称机制唯一");
+        break;
+      }
+    }
+  }
+
+  // --- 4. 有相关 unresolved 时不得声称完全认证 ---
+  out.unresolved_acknowledged = true;
+  if (solution.answer.claims_full_certification) {
+    for (const AdjudicationEntry& entry : solution.adjudication) {
+      if (entry.state == ApplicationState::kUnresolved) {
+        out.unresolved_acknowledged = false;
+        violate("存在 unresolved 记录却声称完全认证");
+        break;
+      }
+    }
+  }
+
+  // --- 5. 可重放 ---
+  out.replayable = true;
+  {
+    std::string reason;
+    for (const Chain& chain : solution.certified_chains) {
+      for (const CertificateRef step : chain.steps) {
+        if (!deps_.certificates->Replay(step, &reason)) {
+          out.replayable = false;
+          violate("证书重放失败：" + reason);
+        }
+      }
+    }
+  }
+
+  // --- 6. 文本覆盖率 ---
+  // 前五条都只约束已注册的 claim，因此注册零条 claim 就能让它们平凡通过，
+  // 而 text 里可以写任何与认证内容无关的叙述。这一条堵那个洞。
+  out.text_coverage = ClaimTextCoverage(solution.answer, &out.violations);
+  out.claims_cover_text =
+      out.text_coverage >= params::kMinClaimTextCoverage;
+
+  out.contract_satisfied = out.claims_backed_by_certificates &&
+                           out.readings_preserved &&
+                           out.rival_uniqueness_respected &&
+                           out.unresolved_acknowledged && out.replayable &&
+                           out.claims_cover_text;
+  return out;
+}
+
+GuidanceResponse KernelRuntime::RequestGuidance(
+    const GuidanceRequest& request) {
+  ++guidance_calls_;
+
+  GuidanceResponse response;
+  if (deps_.guidance == nullptr) {
+    // canonical fallback。论文 §5.2 要求这条路径存在：LLM 不可用时系统仍能跑。
+    response.ok = true;
+    response.used_fallback = true;
+    ++guidance_fallbacks_;
+    return response;
+  }
+
+  response = deps_.guidance->Send(request);
+  if (!response.ok) {
+    ++guidance_rejected_;
+    // 失败也走 fallback，而不是把错误抛给 Solver。
+    // 否则一个网络抖动就会让整轮推理失败，而论文的设计是退化到 canonical order。
+    response.used_fallback = true;
+    ++guidance_fallbacks_;
+    return response;
+  }
+
+  // LLM 提议的规则一律降级为 kProposed。
+  // 论文：「An LLM assertion alone is not evidence.」
+  // 这一步必须由 Kernel 做而不是信任 Solver 转述，否则 Solver 可以把
+  // LLM 的提议标成 kStatistical 甚至 kTrusted，从而绕过检验。
+  for (Rule& rule : response.proposed_rules) {
+    rule.reading = Reading::kProposed;
+    rule.source = "llm";
+  }
+
+  // 计费：model calls 是预算向量 B 的一个分量。
+  if (deps_.ledger != nullptr) {
+    deps_.ledger->Charge(CostComponent::kModelCall, 1.0);
+  }
+  return response;
+}
+
+}  // namespace rsi::kernel

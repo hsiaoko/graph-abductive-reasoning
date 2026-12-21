@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "rsi/kernel/graph.h"
 #include "rsi/kernel/language.h"
 #include "rsi/kernel/metric.h"
 #include "rsi/kernel/types.h"
@@ -44,8 +45,15 @@ class SchemaView {
   virtual std::vector<SymbolId> edge_types() const = 0;
 
   // 某顶点类型上声明的属性。
+  // 当前 Graph 的属性列是全局的、不按顶点类型分列，因此本方法对任何
+  // vertex_type 都返回全部已声明列。这是已知的信息损失：等出现真正需要
+  // 按类型区分属性的数据集时，Graph 要加分列能力，此处才有意义。
+  // FinReflectKG 没有属性列（只有 entity_type 作顶点标签），故当前无影响。
   virtual std::vector<SymbolId> attributes_of(SymbolId vertex_type) const = 0;
-  virtual SymbolId attribute_type(SymbolId attribute) const = 0;
+
+  // 返回 AttributeKind 而不是 SymbolId：调用方需要知道的是「这个属性能不能
+  // 做序比较」，那是 AttributeKind 表达的语义，不是一个类型名。
+  virtual AttributeKind attribute_kind(SymbolId attribute) const = 0;
 
   // declared inventory：哪些 ML/similarity 模型已注册。
   // 论文 §3：模型输出只有在 registry 存在「model name + version + threshold +
@@ -94,42 +102,42 @@ class LedgerView {
 //   - Q_test（永不进 Λ，论文 §6.1）
 //   - golden label
 //
-// 对应 architecture.md §4 的 FrozenView(Λ)：Solver 可读投影，不可写 Λ。
+// Kernel 所拥有的事实的只读投影。
+//
+// **不含**队列长度、候选池大小、incumbent 与 rival 计数。那些是 Λ 的内容，
+// 按 architecture.md §3 属 Solver 自己的搜索状态，Solver 直接读它持有的 Λ。
+//
+// 为什么不能让 Kernel 报告它们：Kernel 不知道。要让 StateView 提供这些量只有
+// 两条路——Solver 上报给 Kernel，或者 Kernel 猜。前者让 Solver 能谎报自己的
+// 搜索状态，而那会让 provenance 里的状态记录不可信；后者不可能。
+// 这是实现 KernelRuntime 时才发现的所有权错误：第一版把七个 Λ 字段的计数
+// 与三个提议通道的产出率都放进了 StateView。
 class StateView {
  public:
   virtual ~StateView() = default;
 
-  virtual std::size_t support_queue_size() const = 0;   // |Q⁺|
-  virtual std::size_t attack_queue_size() const = 0;    // |Q⁻|
-  virtual std::size_t open_goal_count() const = 0;      // |U|
-  virtual std::size_t validated_motif_count() const = 0;   // |M_val|
-  virtual std::size_t retained_motif_count() const = 0;    // |M_keep|
-  virtual std::size_t certified_chain_count() const = 0;   // |C*|
-  virtual std::size_t rival_count() const = 0;             // |R|
+  // 证书计数。Kernel 拥有 CertificateStore，因此这些是事实而非上报值。
+  virtual std::size_t certificate_count() const = 0;
+  virtual std::size_t count_by_state(ApplicationState state) const = 0;
+  virtual std::size_t invalidated_count() const = 0;
 
-  // 各提议通道迄今的产出率，用于 channel scheduling。
-  // 论文 §5.1 三通道：trusted-rule 实例化（Σ_tr=∅ 时恒为 0）、
-  // 局部规则挖掘、metadata 引导的 LLM 提议。
-  struct ChannelStats {
-    std::size_t proposed = 0;
-    std::size_t validated = 0;
-    std::size_t refuted = 0;
-    std::size_t unresolved = 0;
-    double cost_spent = 0.0;
-  };
-  virtual ChannelStats channel_stats(std::size_t channel_index) const = 0;
-  virtual std::size_t channel_count() const = 0;
+  // 裁决记录 D 的计数，按 objection 种类。
+  virtual std::size_t adjudication_count(ObjectionKind kind) const = 0;
 
-  // LLM guidance 的已用配额与 fallback 次数。
-  // 论文 §5.2：「If the preferred choices are exhausted, or LLM guidance is
-  // disabled or has exhausted its allowance, the generator uses the canonical
-  // order.」fallback 计数是判断 guidance 是否真在起作用的关键指标——
-  // GARAgent 的 jev_guide.md 已记录过「fallbacks 非零则不能声称模型排序有收益」。
+  // LLM guidance 计数。Kernel 执行 RequestGuidance，所以由它计数，
+  // Solver 无法改写。
+  //
+  // 这是「fallbacks 非零则不能声称模型排序有收益」那条判据可信的前提
+  // （GARAgent 的 jev_guide.md 记录过该陷阱）。若计数由 Solver 上报，
+  // 一个想显得自己 guidance 有效的 Solver 只需少报 fallbacks。
   virtual std::size_t guidance_calls() const = 0;
   virtual std::size_t guidance_fallbacks() const = 0;
   virtual std::size_t guidance_rejected() const = 0;
 
-  virtual std::size_t round_index() const = 0;
+  // Ground 与 Check 的调用次数。Kernel 侧的进度量，可用于调度，
+  // 也可用来核对账本的 kGraphOp 分量是否与实际调用量相符。
+  virtual std::size_t ground_calls() const = 0;
+  virtual std::size_t check_calls() const = 0;
 };
 
 // ---------------------------------------------------------------------------

@@ -304,7 +304,9 @@ struct Enumerator {
   //   条件 = 否定边原子 + 全部属性原子
   // 只有全部条件原子为 kTrue 才算成立；kUnknown（属性缺失）不计入 n_X，
   // 但不影响枚举的穷尽性。
-  bool ConditionsHold(const Binding& binding) {
+  // saw_unknown 出参：是否有条件原子取 kUnknown。见 MatchHit::x_unknown。
+  bool ConditionsHold(const Binding& binding, bool* saw_unknown) {
+    if (saw_unknown != nullptr) *saw_unknown = false;
     for (const Atom& atom : pattern.antecedent) {
       const auto* e = std::get_if<EdgePredicate>(&atom.body);
       if (e != nullptr && !atom.negated) continue;  // 拓扑，已保证
@@ -318,6 +320,9 @@ struct Enumerator {
         return false;
       }
       const AtomTruth effective = atom.negated ? NegateTruth(truth) : truth;
+      if (effective == AtomTruth::kUnknown && saw_unknown != nullptr) {
+        *saw_unknown = true;
+      }
       if (effective != AtomTruth::kTrue) return false;
       if (aborted) return false;
     }
@@ -333,9 +338,10 @@ struct Enumerator {
       // 即拓扑成立，因此这就是一次 H_Q 匹配。
       ++n_q;
       const Binding binding = CurrentBinding();
-      const bool ok = ConditionsHold(binding);
+      bool saw_unknown = false;
+      const bool ok = ConditionsHold(binding, &saw_unknown);
       if (ok) ++n_x;
-      if (collect) hits.push_back(MatchHit{binding, ok});
+      if (collect) hits.push_back(MatchHit{binding, ok, saw_unknown});
       if (!BudgetOk()) return;
       return;
     }

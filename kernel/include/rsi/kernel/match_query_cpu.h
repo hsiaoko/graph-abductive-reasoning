@@ -24,10 +24,16 @@ namespace rsi::kernel {
 struct MatchHit {
   Binding grounding;
   // X 的条件部分（否定边原子 + 全部属性原子）是否全部为 kTrue。
-  // 属性缺失使某个原子为 kUnknown 时这里是 false，但枚举仍是穷尽的——
-  // 「不满足」与「证据不可得」在计数层面都表现为不计入 n_X，
-  // 区别只体现在 MatchStatus 上（能力缺失才会变成 kUnevaluable）。
   bool satisfies_x = false;
+  // 是否有条件原子取 kUnknown（属性缺失）。
+  //
+  // 必须与 satisfies_x 分开：Ground 要把应用映射到论文的三态
+  // （locally checked / refuted / unresolved），而「不满足」与「证据不可得」
+  // 在计数层面都表现为不计入 n_X，只有一个 bool 时两者不可区分。
+  // 论文对应用级的规定是「A false premise or invalid binding makes it refuted.
+  // Unavailable evidence or an unfinished check leaves it unresolved」，
+  // 两者后果不同：refuted 会触发依赖失效传播，unresolved 只是挂起。
+  bool x_unknown = false;
 };
 
 struct EnumerationResult {

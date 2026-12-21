@@ -164,8 +164,9 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 9 | `CpuMatchQuery` 行为测试 | GREEN（36 条断言） |
 | 10 | `CertificateStore` 行为测试 | GREEN（33 条断言） |
 | 11 | `Ledger` 行为测试 | GREEN（35 条断言） |
+| 12 | `KernelRuntime` 端到端 | GREEN（50 条断言） |
 
-合计 184 条断言。
+合计 234 条断言。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -179,16 +180,17 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
 | `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
 | `Ledger` 去掉 ε 下界（`max(amount, epsilon)` → `amount`） | 第 11 项 RED，**4 条断言 FAIL**，含「申报 0 成本时仍在 9 步内耗尽」与「未触及硬上限」，退出码 **1** |
+| `KernelRuntime::Finalize` 让 `claims_cover_text` 恒真 | 第 12 项 RED，**3 条断言 FAIL**（零 claim 自由文本、覆盖率如实报告、夹带未登记内容），退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-六条值得记的细节：
+七条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
 4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
 5. 第 10 项写测试时我自己犯了两次错，都是**测试错而不是实现错**：一是 `app_child` 没登记就去 Certify，导致它在第一步就被拒、根本没走到派生前提那条检查（假通过）；二是漏算了另一条也依赖 `stake(0,1)` 的证书，把撤销数写成 2 而实际是 3。两处都靠 RED 暴露。
-6. 第 11 项的终止性断言是论文终止性论证的**可执行形式**：循环里每次申报 0 成本（最坏情况），若 ε 失效就会跑到硬上限 1000 步。注入去掉 ε 后它确实 FAIL，说明这条断言真的在测终止性而不是在测别的。
+7. 第 11 项的终止性断言是论文终止性论证的**可执行形式**：循环里每次申报 0 成本（最坏情况），若 ε 失效就会跑到硬上限 1000 步。注入去掉 ε 后它确实 FAIL，说明这条断言真的在测终止性而不是在测别的。
 
 脚本里「编译 + 运行 + 数断言」的逻辑已抽成 `run_unit_test` 函数，新增单元测试只需一行调用。测试的契约是：`main` 用退出码表示成败，逐条断言以 `^  ok` / `^  FAIL` 前缀输出。
 
@@ -211,11 +213,13 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - ~~谓词求值抽出共享~~ → `kernel/src/predicate.cc` + `predicate.h`，匹配器与证书器共用一套三值语义，避免两处判据漂移
 - ~~枚举核心暴露为共享入口~~ → `EnumerateRootedMatches`（`match_query_cpu.h`）。`CpuMatchQuery` 只要计数、`Ground` 要完整绑定，两处各写一套枚举会重现谓词求值当时的漂移风险。抽取后原有 36 条断言未改且全过，即等价性证明
 - ~~预算账本~~ → `kernel/src/ledger.cc` + `ledger.h`，ε 下界、钳制、搜索与预留分离，35 条断言，pin 第 11 项
+- ~~`SolverApi` 的 Kernel 侧实现~~ → `kernel/src/kernel_runtime.cc` + `kernel_runtime.h`。`Ground` / `Check` / `Certify` / `Assemble` / `Invalidate` / `Charge` / `Finalize`(K2) / `RequestGuidance` 全部接通，50 条断言，pin 第 12 项。**端到端首次跑通**：Ground → Certify → Assemble → Finalize。详见 §10
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
 1. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
-2. **`SolverApi` 的 Kernel 侧实现**：把 `Ground` / `Check` / `Certify` / `Assemble` / `Charge` / `Finalize` / `RequestGuidance` 接到已有的 `Graph`、`CpuMatchQuery`、`CertificateStore`、`Ledger` 上，并实现 `SchemaView` / `StateView` 与 K1/K2。这是 Kernel 的最后一块。
+2. **K1 的实现**：`entity_coverage`（从认证链派生，与 `GoldenPath.entities` 的 VertexId 比对）、`path_f1`、`narrative_token_f1`（只报告）。依赖 loader 提供的 golden，因此排在第 1 步之后。K2 已在 `KernelRuntime::Finalize` 里实现并测过。
+   另外 `Check` 的 `kControl` 与 `kRival` 两类 objection 目前返回 `kUnavailable`，需要补 Kernel 侧支持（见 §10.3）。
 3. **最笨的 Solver v0（手写）**。
    ⚠ 这一条与 `architecture.md` §11「Solver 初始版由 LLM_author 借助 Improver 产出」看似冲突，实际是两个不同的东西，必须分清：
 
@@ -409,3 +413,63 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 `Find` 返回 `const CertificateNode*`，而 `nodes_` 是 `vector`。下一次 `Certify` 可能触发扩容，届时所有已返回的指针悬垂。头文件里写明了「返回的指针在下一次 Certify 之前有效」。
 
 这是 C++ 里典型的静默悬垂：不报错，只是读到已被释放的内存。若日后这个指针需要跨越 `Certify` 持有，应改成返回拷贝或返回下标。目前没有这样的调用方，所以先留引用语义并写明约束。
+
+---
+
+## 10. KernelRuntime 的六个设计决定
+
+### 10.1 `StateView` 的所有权更正
+
+第一版 `StateView` 要求 Kernel 报告 `|Q⁺|`、`|Q⁻|`、`|U|`、`|M_val|`、`|M_keep|`、`|C*|`、`|R|` 以及三条提议通道的产出率。**这是所有权错误**：按 §3，Λ 是 Solver 自己的搜索状态，Kernel 不知道。
+
+要让 Kernel 报告这些量只有两条路。Solver 上报，或者 Kernel 猜。前者让 Solver 能谎报自己的搜索状态，而那会让 provenance 里的状态记录不可信；后者不可能。
+
+更正后 `StateView` 只含 Kernel 真正拥有的事实：证书计数（按状态）、撤销计数、guidance 三个计数、`Ground` 与 `Check` 的调用次数。队列与候选池由 Solver 直接读自己持有的 Λ。
+
+`guidance_fallbacks` 留在 Kernel 侧是有理由的。GARAgent 的 `jev_guide.md` 记录过「fallbacks 非零则不能声称模型排序有收益」这条判据。若计数由 Solver 上报，一个想显得自己 guidance 有效的 Solver 只需少报 fallbacks。
+
+`adjudication_count` 目前返回 0。裁决记录 D 由 harness 在 Finalize 后聚合，运行中 Kernel 只有调用计数。**返回 0 而不是猜测**，因为一个假的计数比一个明显缺失的计数更危险。
+
+### 10.2 `Check` 用统一断言契约，不为五类 objection 各写一套语义
+
+契约是：`objection.assertion` 里的原子**若全部成立则该 objection 成立**。Kernel 用 `EvalAtom` 判定，全真 → `kValidated` + `Reject`，有假 → `kRefuted` + `Accept`，有 unknown → `kUnavailable` + `Pending`。
+
+这样 Challenge Agent 构造 objection 时就把「什么算反驳」编码进了断言，而裁决权仍在 Kernel（R1）：Solver 只能提出断言，不能决定后果。
+
+### 10.3 `kControl` 与 `kRival` 返回 `kUnavailable`，不是 `kRefuted`
+
+这两类需要 Kernel 侧尚未建成的支持。`kControl` 需要按 motif 遍历 `A⁻_vis` 并统计（与 `d_ctrl` 是同一次计算），`kRival` 需要在已认证链集合里查同根不同依赖集的链。
+
+**返回 `kUnavailable` + `Pending` 而不是 `kRefuted` 是关键选择。** 论文规定「An unresolved objection cannot count as a successful defense of the candidate」。把未实现报成「反驳失败」会让候选白拿一次成功防御，从而在账本上显得比实际更稳固。
+
+### 10.4 LLM 提议的读法由 Kernel 强制降级
+
+`RequestGuidance` 收到响应后，把 `proposed_rules` 里每条的 `reading` 强制设为 `kProposed`、`source` 设为 `"llm"`。
+
+这一步必须由 Kernel 做而不是信任 Solver 转述。否则 Solver 可以把 LLM 的提议标成 `kStatistical` 甚至 `kTrusted`，从而跳过「一个反例即拒绝整个模板」的检验路径。依据是论文的「An LLM assertion alone is not evidence」。
+
+测试里假通道故意返回 `reading = kTrusted`，断言它被降级。
+
+### 10.5 `Ground` 只登记 locally checked 的应用
+
+`EnumerateRootedMatches` 的每个命中按 `MatchHit` 的两个标志映射到论文三态：`satisfies_x` → `kLocallyChecked`；`!satisfies_x && x_unknown` → `kUnresolved`；`!satisfies_x && !x_unknown` → `kRefuted`。
+
+只有 `kLocallyChecked` 的会 `RegisterGroundedApplication`。refuted 的登记了也发不出证书，unresolved 的等证据到位后会由新一轮 `Ground` 重新产出。
+
+这要求 `MatchHit` 有 `x_unknown` 这个独立字段。只有一个 `satisfies_x` bool 时，「不满足」与「证据不可得」不可区分，而两者后果不同：refuted 触发依赖失效传播，unresolved 只是挂起。
+
+`Ground` 还要求 motif 的根变量已被 θ 绑定，否则拒绝并说明原因。论文的 `A(μ)` 是「与 θ 一致的完整 grounding」的集合，而枚举必须从确定的根出发；提议流程里模板先绑定到观测锚点才成为 motif，因此到这一步根必然已绑定，未绑定说明调用方跳过了绑定。
+
+### 10.6 `SchemaView::attributes_of` 的已知信息损失
+
+`Graph` 的属性列是全局的、不按顶点类型分列，所以该方法对任何 `vertex_type` 都返回全部已声明列。这是信息损失，已在接口注释里写明。
+
+FinReflectKG 没有属性列（只有 `entity_type` 作顶点标签），因此当前无影响。等出现真正需要按类型区分属性的数据集时，`Graph` 要加分列能力，此处才有意义。
+
+`ml_inventory()` 返回空而不是造假条目。declared inventory 为空时 LLM 就不该提出 `M(x,y,l)` 谓词，而提出后也会在 `Ground` 被判 `kUnevaluable`。
+
+### 10.7 一处待补的接线
+
+`Invalidate` 会对撤销数按 `kInvalidation` 分量计费，依据是论文 §4 把 invalidation 列为 ledger 的收费项。不计费的话，一个频繁触发失效的 Solver 可以把成本藏在这个动作里。
+
+但 `Ground` 与 `Check` 目前**没有**按实际图操作量计费，只有 `RequestGuidance` 按次计 `kModelCall`。`EnumerateRootedMatches` 已经返回 `expansions` 与 `predicate_checks`，接线是直接的，留到 K1 那一批一起做，因为那时才有 harness 侧的账本核对。

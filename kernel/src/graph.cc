@@ -157,6 +157,21 @@ bool Graph::Finalize(std::string* error) {
     col.valid.resize(n, 0);
   }
 
+  // 收集实际出现过的标签。去重后排序，使 schema 暴露给 LLM 的顺序稳定——
+  // 顺序不稳定会让同一份图在不同轮次产出不同的 prompt，
+  // 从而让 guidance 缓存 key 失去意义。
+  vertex_label_set_.assign(vertex_labels_.begin(), vertex_labels_.end());
+  std::sort(vertex_label_set_.begin(), vertex_label_set_.end());
+  vertex_label_set_.erase(
+      std::unique(vertex_label_set_.begin(), vertex_label_set_.end()),
+      vertex_label_set_.end());
+
+  edge_label_set_.assign(edge_label_.begin(), edge_label_.end());
+  std::sort(edge_label_set_.begin(), edge_label_set_.end());
+  edge_label_set_.erase(
+      std::unique(edge_label_set_.begin(), edge_label_set_.end()),
+      edge_label_set_.end());
+
   finalized_ = true;
   return true;
 }

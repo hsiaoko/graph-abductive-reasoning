@@ -134,6 +134,25 @@ class Graph {
 
   const AttributeColumn* FindAttribute(SymbolId attribute) const noexcept;
 
+  // Finalize 时收集的**实际出现过**的标签集合，供 SchemaView 暴露给
+  // LLM_reason 做 metadata-guided proposal（论文 §5.1：「the LLM reads the
+  // vertex types, edge types, and attributes in S」）。
+  //
+  // 只收出现过的，不收声明过的：一个从未被任何顶点使用的类型出现在 schema
+  // 里会诱导 LLM 提出永远匹配不到的模板，白白消耗提议预算。
+  const std::vector<SymbolId>& vertex_labels() const noexcept {
+    return vertex_label_set_;
+  }
+  const std::vector<SymbolId>& edge_labels() const noexcept {
+    return edge_label_set_;
+  }
+
+  // 全部属性列。Graph 目前是全局列而非按顶点类型分列，因此
+  // SchemaView::attributes_of 无法按类型过滤，见该方法的注释。
+  const std::vector<AttributeColumn>& attributes() const noexcept {
+    return attributes_;
+  }
+
   // 该图实例的版本标识，写入裁决记录的 versions 字段（论文 §4 的
   // ⟨id, object, kind, state, witness, versions, order⟩）。
   SymbolId graph_version() const noexcept { return graph_version_; }
@@ -161,6 +180,10 @@ class Graph {
   std::vector<SymbolId> vertex_labels_;
   std::vector<AttributeColumn> attributes_;
   std::unordered_map<SymbolId, std::size_t> attribute_index_;
+
+  // Finalize 时从上面两个集合去重收集，只含实际出现过的标签。
+  std::vector<SymbolId> vertex_label_set_;
+  std::vector<SymbolId> edge_label_set_;
 
   bool finalized_ = false;
   SymbolId graph_version_ = kInvalidSymbol;
