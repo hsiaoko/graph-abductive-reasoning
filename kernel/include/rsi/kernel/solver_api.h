@@ -189,6 +189,17 @@ struct FinalizeResult {
   bool unresolved_acknowledged = false;        // 有相关 unresolved 时未声称完全认证
   bool replayable = false;                     // independent replay checker 通过
 
+  // 第五条：文本覆盖率。
+  //
+  // 前四条都只约束**已注册的 claim**，因此 Solver 少注册 claim 就能让它们
+  // 更容易通过，极端情况下注册零条 claim 使 claims_backed_by_certificates
+  // 空转为真，而 text 里想写什么都行。这条补上反方向：text 的非空白字符
+  // 必须有足够比例落在已注册 claim 的区间内。
+  //
+  // 阈值 params::kMinClaimTextCoverage，属 frozen 实例参数。
+  bool claims_cover_text = false;
+  double text_coverage = 0.0;  // 被 claim 区间覆盖的非空白字符比例
+
   std::vector<std::string> violations;
 };
 

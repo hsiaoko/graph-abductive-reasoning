@@ -72,6 +72,27 @@ inline constexpr std::size_t kBeamWidth = 4;
 inline constexpr std::size_t kCounterexampleMinSamples = 20;
 inline constexpr double kCounterexampleRateTau = 0.1;
 
+// --- K2 文本覆盖率阈值 ----------------------------------------------------
+//
+// Answer::text 的非空白字符中，被已注册 Claim 的 [text_begin, text_end)
+// **区间并集**覆盖的比例下限。用并集而不是各区间长度之和，因为 claim 区间
+// 允许重叠，求和会超过 1 从而让覆盖率检查失效。
+//
+// 取 1.0，即 text 必须恰好是各 claim_text 的拼接（可含空白）。
+// 理由：任何小于 1 的阈值都留下一段无证书支撑的自由文本，而那一段正好是
+// 「注册少量 claim 拿满 K2、再在空白处塞一句 causation 断言」的落点。
+// 0.9 的容差在 75 token 的答案上约等于 7 个 token，足够塞进一句实质断言。
+//
+// 代价：Synthesis 必须逐条 claim 生成并记录偏移，连接词要放进某条 claim 的
+// claim_text 里，不能游离在外。这与论文「These conditions constrain
+// natural-language generation by the same output contract」一致。
+//
+// 已知风险：若实践中 LLM 频繁产出游离的连接词导致 K2 大面积失败，
+// 会浪费演化预算。届时下调此值属 params 变更（等同一次 Kernel 版本升级），
+// 且必须同时引入「未覆盖片段不得含数字或实体名」这类结构约束来补偿。
+// 目前没有 Solver，没有数据，所以先取安全值。
+inline constexpr double kMinClaimTextCoverage = 1.0;
+
 // --- 账本：ε 与 B_s 比例 ---------------------------------------------------
 //
 // ε = 1.0：论文 §4 要求 ledger 对每个动作至少收取 ε > 0，从而预算严格递减、

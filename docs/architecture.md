@@ -88,7 +88,15 @@ R4 防的是一个溯因特有的退化方向：若 fitness 含「发现更多�
 |---|---|---|
 | **K1 主指标** | **从 `certified_chains` 派生**的结构比对，字典序 `entity_coverage` → `path_f1` → cost。必须接受 valid target-linked alternatives | 分数（外部 fitness） |
 | **K1 附带** | `narrative_token_f1`，用与 `GraphRAG/src/graphrag/evaluation/metrics.py` 相同的归一化与算法 | **只报告，不进 fitness** |
-| **K2** | `Claims(a) ⊆ Facts(C)`；C 中每条链的证书能被 independent replay checker 重放；D 结构完整；读法未被升级（statistical / model-relative 不得变成 entailment / causation） | **门槛，pass/fail，不进分数** |
+| **K2** | `Claims(a) ⊆ Facts(C)`；**`answer.text` 的非空白字符被已注册 claim 的区间并集覆盖 ≥ `kMinClaimTextCoverage`**；C 中每条链的证书能被 independent replay checker 重放；D 结构完整；读法未被升级（statistical / model-relative 不得变成 entailment / causation） | **门槛，pass/fail，不进分数** |
+
+**K2 的文本覆盖率检查是必需的，因为其余四条会空转为真。** 那四条都只约束**已注册的 claim**，所以 Solver 注册零条 claim 就能让它们平凡通过，然后在 `text` 里写任何与认证内容无关的叙述，而 K1 照样拿分。有了 `Claim::text_begin/text_end` 与覆盖率检查，「文本里存在未登记断言」才成为可机器判定的事。
+
+阈值取 **1.0**，即 `text` 必须恰好是各 `claim_text` 的拼接（可含空白）。任何小于 1 的阈值都留下一段无证书支撑的自由文本，而 0.9 的容差在 75 token 答案上约等于 7 个 token，足够塞进一句实质断言（例如把 statistical 读法说成 causation）。
+
+覆盖率按**区间并集**算，不是各区间长度之和。区间允许重叠，求和会超过 1 从而让检查永久失效。空白不进分母，否则可以用大量空白稀释未覆盖率。两条都已用负向测试验证断言有牙。
+
+代价是 Synthesis 必须逐条 claim 生成文本并记录偏移，连接词要放进某条 `claim_text` 里而不能游离在外。论文本来就要求这一点：`These conditions constrain natural-language generation by the same output contract used by the independent replay checker`。
 
 **K1 为什么从 C 派生而不是比对 `answer.text`**：这是实测出来的，不是设计偏好。详见 §15.2 ②。核心数字是在 555 案既有基线上 `corr(答案长度, 叙述 token F1) = +0.818`，且实际 F1 只有「纯长度所能达到的上界」的 27.2%。直接比对自由文本会让演化压力走向「把答案写长」。改从 `Chain::retained_motifs[*].theta` 与 `Chain::target_anchor` 派生后，长度依赖被构造性消掉，且天然满足 K2。
 
@@ -101,6 +109,32 @@ K1 的字典序**不提供开关**。若可配，Improver 就能通过改优先�
 K2 的四条来自论文 Synthesis 的答案一致性检查，且论文明说这些条件 `constrain natural-language generation by the same output contract used by the independent replay checker`。
 
 **K1 与 K2 的配合还有一层作用**：正因为 K2 要求每条断言都有证书支撑，`narrative_token_f1` 这个被长度支配的指标才**可以安全地报告**——一个靠堆砌 gold 措辞抬高 F1 的 Solver 会因为断言无证书而卡在 K2。反过来说，如果没有 K2，答案相似度根本不能当 fitness 用。
+
+**LLM judge（语义等价判定）的位置：只报告，不进 fitness，且对 Improver 不可见。**
+
+动机是真实的。golden 是 75 token 的叙述，而 Solver 产出的是从认证链渲染出的结构化解释，两者**措辞几乎不可能重合**，token 重叠类指标测不到语义等价。用 LLM 判「两个答案语义是否相同」确实能补上这一点。
+
+但把它放进 fitness 会引入一个更大的洞：**judge 的输入是 `answer.text`，而 `answer.text` 由可演化的 Solver 生成。** 演化面直接控制评判者的输入。Improver 不需要改推理，只需要学会 judge 偏好的措辞。这与「让考生改考卷」同构，只是改的是答卷文风。judge 本身还带随机性，同一对答案重复判定可能不同结果，555 案 × 5 次重复 × N 代演化会把噪声放大进选择过程。
+
+因此分工是：
+
+| | 用途 | Improver 可见性 |
+|---|---|---|
+| `entity_coverage` → `path_f1` → cost | fitness，驱动演化 | 可见 |
+| K2（含文本覆盖率） | 门槛，pass/fail | 可见 |
+| **LLM judge 语义等价** | **只报告**，用来审计「结构 fitness 是否真的在测我们关心的东西」 | **不可见** |
+
+这与论文处理 `Q_test` 的方式同构（`This score is not stored in Λ and never feeds back to Improve`），也与 §8.3 的 S3 规则同构（分数对 proposer 不可见）。judge 因此成为**校验 proxy 的元指标**：若 `entity_coverage` 在涨而 judge 一致率在跌，说明结构 fitness 测错了东西，而修 fitness 属 Kernel 变更（§11.1 人工路径），不是演化能做的事。
+
+若日后决定把 judge 放进 fitness，最低要求是这五条，缺一条就不该放：
+
+1. judge 的模型、prompt、解码参数全部冻结在 Kernel 侧，Improver 不可改
+2. judge 的输入只有 `(gold_answer, answer.text)`，不含链、不含可被 Solver 塑形的问题表述
+3. **先测 judge 自身的噪声地板**：同一对答案重复 k 次，若 run-to-run 差异不小于要选择的效应量，那就是在用噪声做选择
+4. 负对照：已知错误的答案必须低分，gold 的改写必须高分。做不到就说明它没在测语义
+5. K2 仍然作为硬门槛保留
+
+第 3 与第 4 条都是可测的，且必须在启用前测完。
 
 ### 5.1 Σ_tr = ∅ 下 Kernel 能保证什么
 
@@ -429,6 +463,10 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 12-21 | 语言方案 **A′**：Kernel + Solver 用 C++20，Improver + eval + data 用 Python | 用户选 A（全 C++）后问「会有什么问题」；助手列七条（§15.3），提出 A′ 把 LLM 交互与统计隔离到 Python，用户采纳 |
 | 12-21 | 图计算与并行能力由 `third_party/MatrixGraph` 子模块提供 | 用户指定；SSH URL 添加，pin `heads/main @ 78261e1e` |
 | 12-21 | Kernel API 契约定稿（五个头文件 + 契约探针） | 第一个构建目标；它是唯一冻结的表面，定错要全量返工 |
+| 12-21 | K1 从认证链派生，不比对 `answer.text` | 实测 `corr(答案长度, 叙述 token F1) = +0.818`，直接比对文本会让演化优化冗长度。见 §15.2 ② |
+| 12-21 | golden 实体槽改为变长位置，删除固定三值枚举 | 实测 3-hop 案用 `node_2`/`node_3`，槽数 4；固定枚举装不下。见 §15.2 ② |
+| 12-21 | K2 增第五条：答案文本覆盖率，阈值 1.0 | 前四条只约束已注册 claim，注册零条即空转通过，`text` 可写任何内容。用户提「用大模型判语义」时暴露此洞 |
+| 12-21 | **LLM judge 只报告、不进 fitness、对 Improver 不可见** | judge 输入由可演化的 Solver 生成，放进 fitness 等于让演化面控制评判者。作为审计 proxy 的元指标保留。见 §5 |
 
 ### 15.1 已撤回的判断（保留以免重犯）
 

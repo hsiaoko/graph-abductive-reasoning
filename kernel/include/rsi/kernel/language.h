@@ -276,6 +276,23 @@ struct Answer {
   // Claims(a) ⊆ Facts(C)。文本里的每条断言必须在此登记。
   struct Claim {
     std::string claim_text;
+
+    // claim_text 在 Answer::text 中的字符区间 [text_begin, text_end)。
+    //
+    // 为什么必须有区间：只检查「每条已注册 claim 都有证书」是**空转为真**的。
+    // Solver 注册零条 claim 就能让 Claims(a) ⊆ Facts(C) 平凡成立，然后在
+    // text 里写任何与认证内容无关的叙述。K1 照样拿分，K2 照样通过。
+    // 有了区间，Kernel 才能检查「text 的非空白字符有多大比例被已注册 claim
+    // 覆盖」，把「文本里存在未登记断言」变成可机器判定的事。
+    //
+    // 覆盖率阈值 kMinClaimTextCoverage 在 params.h，属 frozen 实例参数。
+    // 代价是 Synthesis 必须逐条 claim 生成文本并记录偏移，不能自由撰写整段。
+    // 论文本来就要求这一点：「These conditions constrain natural-language
+    // generation by the same output contract used by the independent replay
+    // checker.」
+    std::size_t text_begin = 0;
+    std::size_t text_end = 0;
+
     CertificateRef certificate;
     Reading reading = Reading::kProposed;
     std::vector<std::string> provenance;
@@ -292,6 +309,21 @@ struct Solution {
   std::vector<Chain> certified_chains;  // C
   std::vector<AdjudicationEntry> adjudication;  // D
 };
+
+// Answer::text 中被 claims 区间**并集**覆盖的非空白字符比例，∈ [0,1]。
+//
+// K2 的第五条检查用它与 params::kMinClaimTextCoverage 比较。
+// 用并集而非各区间长度之和，因为 claim 区间允许重叠，求和会超过 1
+// 从而让覆盖率检查失效。
+//
+// 越界或反转的区间会被跳过并追加到 violations（若给定），不参与覆盖计算。
+// 静默忽略会让「区间写错」表现为「覆盖率偏低」，那会被误诊成 Solver 在
+// 塞未登记断言，而真实原因是偏移算错。
+//
+// text 为空时返回 1.0（无可覆盖内容）。「有认证链却给空答案」属另一类违规，
+// 由 K2 的其他检查负责，不在这里判。
+double ClaimTextCoverage(const Answer& answer,
+                         std::vector<std::string>* violations = nullptr);
 
 }  // namespace rsi::kernel
 
