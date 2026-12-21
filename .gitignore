@@ -12,6 +12,11 @@ build/
 output_*/
 *.log
 
+# 派生数据：由 tools/build_*_ir.py 从源数据集重建（FinReflectKG 约十分钟）。
+# 源数据集不在本仓库内，因此这些产物入库既大又无法自校验。
+data/finreflectkg/
+data/synthetic/
+
 # 编辑器与系统
 .DS_Store
 .idea/
