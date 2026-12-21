@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Kernel 契约 pin。
+#
+# 这批头文件全是声明、没有行为，所以「行为契约」就是契约本身：
+# 生成代码能否只依赖窄腰头文件编译出来、能否实现一个真实 metric、
+# 以及 golden 侧类型是否对 Solver 不可见。
+#
+# 改 Kernel API 前后各跑一次。任一项 RED 则整体失败（退出码非 0）。
+#
+# 用法：scripts/check_kernel_contract.sh
+set -u
+
+cd "$(dirname "$0")/.." || exit 1
+
+CXX="${CXX:-g++-14}"
+STD="-std=c++20"
+WARN="-Wall -Wextra"
+INC="-I kernel/include"
+INCLUDE_DIR="kernel/include/rsi/kernel"
+PROBE="kernel/tests/solver_contract_probe.cc"
+GOLDEN_HEADER="harness_api.h"
+BIN="${TMPDIR:-/tmp}/rsi_kernel_contract_probe"
+
+red=0
+pass() { printf '  \033[32mGREEN\033[0m  %s\n' "$1"; }
+fail() { printf '  \033[31mRED\033[0m    %s\n' "$1"; red=1; }
+
+echo "Kernel 契约 pin（$CXX $STD）"
+
+# --- 1. 每个头文件自包含 ---------------------------------------------------
+# 生成代码只 include 它需要的那一个头文件，因此每个头都必须能独立编译。
+echo
+echo "[1/5] 头文件自包含"
+for h in "$INCLUDE_DIR"/*.h; do
+  name=$(basename "$h")
+  if out=$($CXX $STD $WARN $INC -fsyntax-only -x c++ "$h" 2>&1); then
+    pass "$name"
+  else
+    fail "$name"
+    printf '%s\n' "$out" | head -8 | sed 's/^/        /'
+  fi
+done
+
+# --- 2. 探针编译 + 链接 ---------------------------------------------------
+# 证明 SolverBase / SolverApi / Metric 的签名可被外部实现，
+# 且论文度量 a_obs 能用 MatchQuery 写出来（契约可实现性）。
+echo
+echo "[2/5] 契约探针编译链接"
+if out=$($CXX $STD $WARN -Wpedantic $INC -o "$BIN" "$PROBE" 2>&1); then
+  pass "编译链接"
+else
+  fail "编译链接"
+  printf '%s\n' "$out" | head -20 | sed 's/^/        /'
+fi
+
+# --- 3. 探针运行期断言 ---------------------------------------------------
+# main 的退出码即断言：缺能力时走 Error 而非静默 0，且 Error 不携带数值。
+echo
+echo "[3/5] 探针运行期断言"
+if [ -x "$BIN" ]; then
+  if "$BIN"; then
+    pass "6 条断言（退出码 0）"
+  else
+    fail "断言失败，退出码 $?"
+  fi
+else
+  fail "探针未产出可执行文件，跳过"
+fi
+
+# --- 4. include 边界：golden 侧类型对 Solver 不可见 ----------------------
+# R3 要求演化空间不得看见 golden label。隔离靠「不提供」而非约定，
+# 因此这条必须机械核对：harness_api.h 在探针 include 树中出现次数须为 0。
+echo
+echo "[4/5] include 边界（R3 capability 隔离）"
+count=$($CXX $STD $INC -H -fsyntax-only "$PROBE" 2>&1 | grep -c "$GOLDEN_HEADER")
+if [ "$count" -eq 0 ]; then
+  pass "探针 include 树中 $GOLDEN_HEADER 出现 0 次"
+else
+  fail "探针 include 树中 $GOLDEN_HEADER 出现 $count 次"
+fi
+
+# --- 5. solver/ 不得 include golden 侧头文件 ----------------------------
+# 第 4 项查的是当前探针；这一项查的是规则本身，覆盖将来 LLM 生成的 Solver。
+# Gate A 的静态校验以此为依据：只需查 include 列表，不需要数据流分析。
+echo
+echo "[5/5] solver/ include 规则"
+if [ -d solver ]; then
+  hits=$(grep -rln "rsi/kernel/$GOLDEN_HEADER" solver/ 2>/dev/null)
+  if [ -z "$hits" ]; then
+    pass "solver/ 下无文件 include $GOLDEN_HEADER"
+  else
+    fail "solver/ 下违规 include："
+    printf '%s\n' "$hits" | sed 's/^/        /'
+  fi
+else
+  pass "solver/ 尚不存在，跳过（规则在生成代码落地时生效）"
+fi
+
+echo
+rm -f "$BIN"
+if [ "$red" -eq 0 ]; then
+  echo "全部 GREEN"
+  exit 0
+fi
+echo "存在 RED，契约被破坏"
+exit 1

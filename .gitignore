@@ -16,3 +16,6 @@ output_*/
 .DS_Store
 .idea/
 .vscode/
+
+# 会话临时目录（技能参数等）
+.qwen/

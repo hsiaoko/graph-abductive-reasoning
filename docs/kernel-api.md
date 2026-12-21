@@ -14,8 +14,8 @@ Kernel 的**冻结表面**（narrow waist），五个头文件：
 |---|---|---|
 | `types.h` | 词汇表：标识符、读法、谓词种类、裁决状态、五类 objection、**三值 Score**、成本分量 | 全部 |
 | `language.h` | GAR 语言对象：Predicate / Pattern / Rule / Binding / **Motif** / Observation / Objection / Witness / CertificateRef / AdjudicationEntry / Chain / **Answer / Solution `(a,C,D)`** | 全部 |
-| `metric.h` | **Metric 接口与注册槽位**、`MetricContext`、容量上限常量 | Solver（实现）、Kernel（校验） |
-| `solver_api.h` | **窄腰**：`SchemaView` / `LedgerView` / `StateView` 三个只读视图 + `SolverApi`（Solver→Kernel）+ `SolverBase`（Kernel→Solver）+ `GuidanceApi` | Solver |
+| `metric.h` | **Metric 接口与注册槽位**、`MatchQuery`（窄查询接口）、`MatchCount{count, exhaustive}`、`MetricContext`、容量上限常量 | Solver（实现）、Kernel（校验） |
+| `solver_api.h` | **窄腰**：`SchemaView` / `LedgerView` / `StateView` 三个只读视图 + `GuidanceRequest`/`GuidanceResponse` + `SolverApi`（Solver→Kernel，含 `RequestGuidance`）+ `SolverBase`（Kernel→Solver） | Solver |
 | `harness_api.h` | 评测侧：`Instance` 声明、`ObjectiveSpec`、`K1Components`、`RunResult`、`InstanceLoader` + `LoaderRegistry`、`Harness` | **仅 eval/，Solver 禁止 include** |
 
 外加一份契约探针 `kernel/tests/solver_contract_probe.cc`。
@@ -126,56 +126,50 @@ virtual bool ChargeFinalization(CostComponent, double) = 0; // B_s
 
 ## 4. 已知的不完美（诚实记录）
 
-1. **`MetricDescriptor::unknown_rule` 是自然语言声明，无法静态强制。** Kernel 能做的是：对内置 metric 用测试覆盖其 unknown 路径；对新 metric 要求逐 metric 消融（论文 Exp-2：`remove one measure at a time`），消融能暴露「本该 unknown 却返回了值」。这是三值语义唯一的薄弱点。
+1. **`MetricDescriptor::unknown_rule` 是自然语言声明，无法静态强制。** Kernel 能做的是：对内置 metric 用测试覆盖其 unknown 路径（探针已覆盖「缺能力 → Error」与「Error 不携带数值」两条）；对新 metric 要求逐 metric 消融（论文 Exp-2：`remove one measure at a time`），消融能暴露「本该 unknown 却返回了值」。这是三值语义唯一的薄弱点。
 
-2. **`SolverApi` 与 `GuidanceApi` 是两个基类（mixin）。** 原因是 C++ 无法在已定义的类里追加纯虚函数而不破坏 ABI。Kernel 的实现类同时继承两者。这让「Solver 拿到的对象到底是什么类型」稍显别扭——如果 ABI 还未冻结给外部，可以合并成一个类。**待你定。**
+2. **`MatchQuery` 的窄接口限制了新 metric 的表达力。** 它只提供两个计数原语加一个 population 访问器。需要新图查询原语的 metric（例如按证书 DAG 深度打分）必须改 Kernel，走 architecture.md §11.1 的人工审计路径。这是刻意取舍：新原语改变了「什么可计算」，属可信基变更，不该由演化产出。代价是 Improver 的 metric 空间被这组原语框住——如果日后发现它太窄，扩它是一次 Kernel 版本升级，不是一次演化。
 
 3. **`AttributeCompare::constant` 用 `std::string` 承载。** 理由：属性类型来自 metadata S，是实例相关的；在语言层固化类型会让 Kernel 与 schema 耦合。代价是每次比较都要解析一次，需要在实现层缓存解析结果。
 
 4. **`Binding` 用线性查找。** 查询变量数是个位到十几，建哈希表的常数开销更高，且 Binding 会被大量拷贝（每个 ground 应用一个）。若后续 profiling 显示这里是热点，再换。
 
-5. **`CostComponent` 是固定 6 项的枚举，`kCostComponentCount = 6` 硬编码。** 新增计费项要同时改枚举、计数、`CostComponentName`。这是刻意的（Gate C 的归因守恒需要分量集合封闭），但改动时要三处同步。
+### 4.1 已修掉的两条（原列于此，2026-12-21 重构后移除）
+
+- ~~`SolverApi` 与 `GuidanceApi` 是两个基类（mixin）~~ → `RequestGuidance` 并入 `SolverApi`，mixin 删除。mixin 存在的理由是「无法在已定义类里追加纯虚函数而不破坏 ABI」，但 ABI 当时尚无外部消费者，唯一调用方是自己的探针。同时把 `GuidanceRequest`/`GuidanceResponse` 从 `SolverBase` 里移出——它们属 Solver→Kernel 方向，却嵌在 Kernel→Solver 的类里，位置错了，而这正是 mixin 别扭的根源。
+- ~~`kCostComponentCount = 6` 硬编码，改动要三处同步~~ → 改为从哨兵 `kCount` 推导，追加新分量自动更新；哨兵引入的非法枚举值由 `IsValidCostComponent` 在边界处挡住。`CostComponentName` 一并删除（只有声明，全仓库无定义无调用）。
 
 ---
 
-## 5. 验证结果
+## 5. 验证
 
-```
-逐头文件自包含检查（g++-14 -std=c++20 -fsyntax-only -Wall -Wextra）
-  harness_api.h   OK
-  language.h      OK
-  metric.h        OK
-  solver_api.h    OK
-  types.h         OK
-
-契约探针完整编译 + 链接 + 运行
-  g++-14 -std=c++20 -Wall -Wextra -Wpedantic → OK
-  运行退出码 0
-
-include 边界（g++ -H 统计 harness_api.h 在探针 include 树中的出现次数）
-  0 次 → OK，golden 侧类型对 Solver 不可见
-```
-
-第三条是**实质性结果**，不只是风格检查：它证明 R3 的 capability 隔离在文件边界上机械成立。LLM 生成的 Solver 代码若试图 `#include "rsi/kernel/harness_api.h"`，Gate A 的扫描器只需查 include 列表就能拒绝，不需要做数据流分析。
-
-复现命令：
+pin 已固化为脚本，不再是散在文档里的命令：
 
 ```bash
-cd /home/zhuxk/project/agent/rsi
-
-# 自包含
-for h in kernel/include/rsi/kernel/*.h; do
-  g++-14 -std=c++20 -fsyntax-only -Wall -Wextra -I kernel/include -x c++ "$h"
-done
-
-# 契约探针
-g++-14 -std=c++20 -Wall -Wextra -Wpedantic -I kernel/include \
-  -o /tmp/probe kernel/tests/solver_contract_probe.cc && /tmp/probe && echo OK
-
-# include 边界（期望输出 0）
-g++-14 -std=c++20 -I kernel/include -H -fsyntax-only \
-  kernel/tests/solver_contract_probe.cc 2>&1 | grep -c harness_api.h
+scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 ```
+
+五项检查：
+
+| # | 检查 | 当前结果 |
+|---|---|---|
+| 1 | 五个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
+| 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
+| 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
+| 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
+| 5 | `solver/` 下无文件 include `harness_api.h` | GREEN（目录尚不存在，规则在生成代码落地时生效） |
+
+**负向测试**（证明第 4、5 项有牙，而不是永不失败的摆设）：
+
+| 注入的违规 | 结果 |
+|---|---|
+| 探针追加 `#include "rsi/kernel/harness_api.h"` | 第 4 项 RED，脚本退出码 **1** |
+| 新建 `solver/bad.cc` 含同一 include | 第 5 项 RED，脚本报出违规文件路径 |
+| 还原后复跑 | 全 GREEN，退出码 **0** |
+
+第 4、5 项是**实质性结果**，不只是风格检查：它们证明 R3 的 capability 隔离在文件边界上机械成立。LLM 生成的 Solver 代码若试图 include golden 侧头文件，Gate A 只需查 include 列表就能拒绝，不需要做数据流分析。
+
+第 3 项里最值得说的是「契约可实现」这条：重构前 `MetricContext` 交出两个只有前置声明、全仓库无定义的 opaque 类型，**任何 metric 都写不出来，而五个头文件当时全部通过 `-fsyntax-only`**。语法检查测不到这类缺陷，只有「真的写一个 `a_obs` 出来」才测得到。
 
 ---
 
@@ -184,14 +178,14 @@ g++-14 -std=c++20 -I kernel/include -H -fsyntax-only \
 按依赖顺序：
 
 1. **`kernel/CMakeLists.txt` 与 MatrixGraph 接线**。前置：MatrixGraph 的嵌套子模块（yaml-cpp / gflags / oneTBB / googletest）未 init，其中三个是 HTTPS URL，本机需走 SSH 或配 `insteadOf`；`CUDA_ARCHITECTURES` 要从默认 `sm_70` 改成 **sm_86**（4× RTX 3090）。`dependencies.sh` 会 `sudo apt-get install`，**需要你确认后我才跑**。
-2. **`types.cc` / `language.cc`**：`CostComponentName`、`LoaderRegistry::Instance`。
-3. **图与匹配层**：CSR 载入（MatrixGraph）+ rooted 匹配 + θ 一致性 + `matching_exhaustive` 判定。这是最重的一块，也是 `a_obs` 与 `Ground` 的基础。
+2. **`MatchQuery` 的 Kernel 实现**：rooted 匹配 + θ 一致性 + `exhaustive` 判定 + 预算截断。这是最重的一块，也是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础。
+3. **`ValidateInstance` 的实现与 `LoaderRegistry`**：`Instance` 的边界守卫已在头文件声明了七类静默失败模式，需要落地。
 4. **`SyntheticGMarkLoader`**：演化期主战场，且是唯一能提供 `A⁻` 的来源。
-5. **内置两个 metric**：`a_obs`、`d_ctrl`，含 unknown 路径的测试覆盖（对应 §4.1 的薄弱点）。
+5. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
 
 `FinReflectKgLoader` 可以晚一点——它只在最终验收用（architecture.md §9.1）。
 
-**仍未决**（architecture.md §15.2 剩余项）：
+**仍未决**（architecture.md §15.4 剩余项）：
 - metric 容量上限 `kMaxMetrics = 8` / `kMaxAdmissionGateMetrics = 2` 的具体值是我暂定的，需要你确认
 - `α`、`β` 初值（论文为 XX 占位符，此处暂用 0.5/0.5）
-- `τ_Q`、`b_m`、`n_min`、`τ_ce`（`Instance` 里目前全是 0 占位）
+- `τ_Q`、`b_m`、`n_min`、`τ_ce`（`Instance` 里目前全是 0 占位，且 `ValidateInstance` 会拒绝 `b_m == 0` 与 `n_min == 0`）
