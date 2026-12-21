@@ -1,0 +1,18 @@
+# 匿名投稿草稿，二进制，暂不入库（2026-12-21 用户决定）
+docs/paper.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 构建与实验产物
+build/
+output_*/
+*.log
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/
