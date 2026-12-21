@@ -149,16 +149,17 @@ pin 已固化为脚本，不再是散在文档里的命令：
 scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 ```
 
-六项检查：
+七项检查：
 
 | # | 检查 | 当前结果 |
 |---|---|---|
-| 1 | 六个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
+| 1 | 七个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
 | 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
 | 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
 | 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
 | 5 | `solver/` 下无文件 include `harness_api.h` | GREEN（目录尚不存在，规则在生成代码落地时生效） |
-| 6 | `ValidateInstance` 行为测试 15 条断言 | GREEN |
+| 6 | `ValidateInstance` 行为测试 | GREEN（15 条断言） |
+| 7 | `Graph` / `SymbolTable` 行为测试 | GREEN（43 条断言） |
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -167,9 +168,14 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 探针追加 `#include "rsi/kernel/harness_api.h"` | 第 4 项 RED，脚本退出码 **1** |
 | 新建 `solver/bad.cc` 含同一 include | 第 5 项 RED，报出违规文件路径 |
 | `ValidateInstance` 开头注入 `return true` | 第 6 项 RED，**12 条断言 FAIL**，退出码 **1** |
-| 三次还原后复跑 | 全 GREEN，退出码 **0** |
+| `GetAttribute` 改成缺失时 `*out = 0.0; return true` | 第 7 项 RED，**3 条断言 FAIL**，退出码 **1** |
+| 四次还原后复跑 | 全 GREEN，退出码 **0** |
 
 第三条负向测试里有个细节值得记：恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
+
+第四条注入的正是论文附录 B 禁止的那个 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
+
+脚本里「编译 + 运行 + 数断言」的逻辑已抽成 `run_unit_test` 函数，新增单元测试只需一行调用。测试的契约是：`main` 用退出码表示成败，逐条断言以 `^  ok` / `^  FAIL` 前缀输出。
 
 第 4、5 项是**实质性结果**，不只是风格检查：它们证明 R3 的 capability 隔离在文件边界上机械成立。LLM 生成的 Solver 代码若试图 include golden 侧头文件，Gate A 只需查 include 列表就能拒绝，不需要做数据流分析。
 
@@ -181,17 +187,23 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 已完成：
 
-- ~~`ValidateInstance` 的实现~~ → `kernel/src/validate_instance.cc`，11 类约束，15 条断言，已入 pin 第 6 项
+- ~~`ValidateInstance` 的实现~~ → `kernel/src/validate_instance.cc`，11 类约束，15 条断言，pin 第 6 项
+- ~~图存储层~~ → `kernel/src/graph.cc` + `graph.h`，`G = (V,E,L,FA)` 的 CPU 实现，列式属性，双向 CSR，43 条断言，pin 第 7 项
 - ~~MatrixGraph 构建~~ → `lib/libmatrixgraph_core.a`（96 MB，28 个 target，0 error）。`GARDeduce::Run` 与 `SetGraph` 符号已定义，6 个 kernel launcher 的定义与引用一一配对，可链接
 - ~~frozen 参数暂定值~~ → `params.h`
 
 下一批按依赖顺序：
 
-1. **`kernel/CMakeLists.txt`**：把 Kernel 编成静态库，链接 `third_party/MatrixGraph/lib/libmatrixgraph_core.a` 与 bundled oneTBB。工具链固定为 g++-13 + `CUDA_ARCHITECTURES=86`（见 §7.4）。
-2. **`MatchQuery` 的两个后端**。CPU 后端先做（小图与单元测试不该依赖 GPU），委托 `GARDeduce` 的 GPU 后端后做。两者共用同一套「Rule → GARPatternArrays + GARPredicate[] + GARAttrColumnSet」翻译层，以及同一套 embedding 分桶与 θ 后过滤逻辑（§7.2）。
-3. **`SyntheticGMarkLoader`**：演化期主战场，且是唯一能提供 `A⁻` 的来源。
-4. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
-5. **`LoaderRegistry` 与 `FinReflectKgLoader`**。后者可以晚一点，它只在最终验收用（architecture.md §9.1）。
+1. **`MatchQuery` 的 CPU 后端**。图存储已就绪，接着写 rooted 匹配（同态、按根分桶）、θ 部分绑定后过滤、`exhaustive` 判定，以及论文的四种谓词求值。这是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础。
+2. **`SyntheticGMarkLoader`**。演化期主战场，且是唯一能提供 `A⁻` 的来源。
+3. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
+4. **`MatchQuery` 的 GPU 后端**，委托 `GARDeduce::Run`（head 传 -1）。`kernel/CMakeLists.txt` 推迟到这一步，因为 CPU 后端不依赖 MatrixGraph，而 pin 脚本用裸 g++ 就能编译当前全部内容。提前引入 CMake 属于为尚不存在的需求付成本。
+5. **`LoaderRegistry` 与 `FinReflectKgLoader`**。后者只在最终验收用（architecture.md §9.1）。
+
+图存储层的两个设计决定值得记：
+
+- **`EdgeRef::peer` 而不是 `dst`**。出边里它是对端目标，入边里它是对端来源。一个叫 `dst` 的字段承载两种含义，方向搞反不会报错，只会匹配到错误的子图。
+- **`AttributeKind::{kNumeric, kCategorical}`**。类别属性被字典编码成整数后，`lt/gt` 会按编码顺序比较，得出「CEO < CFO」这种无意义但不报错的判定。声明类别后，谓词校验可以在 search 前拒绝这类比较。MatrixGraph 的 `GARAttrColumnSet` 只有 double 列、无此区分，所以这条约束必须由 Kernel 自己守住。
 
 **暂定值已固定，不再待确认**（改动等同一次 Kernel 版本升级，走 §11.1）：
 
