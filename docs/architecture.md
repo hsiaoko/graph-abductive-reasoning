@@ -1,0 +1,449 @@
+# 系统架构
+
+> 定稿日期：2026-12-21。本文是 `agent/rsi` 项目的架构基准，由 2026-12-20 ~ 12-21 的多轮讨论收敛而成。
+> 规格来源：`docs/paper.pdf`（《Budgeted Abductive Reasoning for Graph Data Agents》，SageGraph）。
+> 领域背景：`docs/rsi-survey.md`（RSI 调研）、`docs/rsi-pattern-dgm.md`（DGM 代码级模式拆解）。
+> 本文取代 `docs/rsi-design.md`（已标废）。
+
+---
+
+## 1. 项目定位
+
+用 **RSI（递归自我改进）架构**实现论文里的**预算化溯因推理**系统。
+
+- 不是修改论文，不是演化 GARAgent 已有的组件，不修改 GARAgent 源码。
+- 与 GARAgent 的区分：GARAgent 研究 **deductive** reasoning（闭包唯一、有精确 ground truth）；本项目研究 **abductive** reasoning（多解、无单一真值、certified rival 是一等公民）。
+- 本版默认 **Σ_tr = ∅**（无可信规则）。论文显式支持该退化配置：`If Σ_tr is empty, this channel returns no candidate; the other two channels remain available.`
+- 因此本版实际形态是：**溯因搜索 + 步骤级合法性校验**，无演绎蕴含保证。
+
+---
+
+## 2. 系统图
+
+```
+                    ┌──────────────────────────────┐
+                    │  Fixed LLM（权重 + 解码冻结）  │
+                    │  · LLM_author  离线，不计入 B  │
+                    │  · LLM_reason  在线，计入 B    │
+                    └──────┬───────────────┬───────┘
+              修改 Improver │               │ 被 Solver 按配置调用
+                           ▼               ▼
+        ┌──────────────────────┐   ┌──────────────────────────┐
+        │  Improver   (可演化)  │──►│  Solver      (可演化)     │
+        │  诊断 / 产出 / archive│   │  提议 · 攻击 · 合成 · 控制 │
+        └──────────▲───────────┘   └────────────┬─────────────┘
+                   │ fitness 只能来自这里         │ 候选（永远只是候选）
+        ┌──────────┴───────────────────────────▼────────────┐
+        │  Kernel  (frozen，人工审计，独占裁决)               │
+        │  匹配 · 谓词 · 派生 · 证书 · 裁决状态机 · 账本       │
+        │  Metric 注册表 + capability 隔离 · replay          │
+        │  K1 golden 贴近度    K2 输出契约可重放性            │
+        └──────────▲────────────────────────────────────────┘
+                   │ 只读，Improver 不可碰
+        ┌──────────┴────────────────────────────────────────┐
+        │  Instance 声明：G≤t₀ · S · Γ₀ · Σ_tr(=∅) ·         │
+        │  validators · ML 注册 · B · grounding · golden      │
+        └───────────────────────────────────────────────────┘
+```
+
+---
+
+## 3. 四个部件
+
+| 部件 | 职责 | 可变性 |
+|---|---|---|
+| **Kernel** | 一切「可从数据计算」的事：模式匹配、谓词求值、事实派生、证书组装、三态裁决、账本、replay、K1/K2、Metric 注册表的静态校验与 capability 隔离 | ❌ 冻结（**仅人工可改**，见 §11） |
+| **Instance 声明** | 数据集相关的一切：`G≤t₀`、metadata `S`、`Γ₀`、`Σ_tr`、validators、ML 模型注册、预算 `B`、grounding 输出（entity linking + semantic parsing，论文 `whose output we take as given`）、golden labels（分 train/val/test） | 换数据集时换；**Improver 不可生成** |
+| **Solver** | 一切「需要猜测」的事：三通道提议、五类 objection 构造与排序、答案合成、双队列控制器 Λ、内部度量实例与内部阈值 | ✅ 全代码由 LLM 生成 |
+| **Improver** | 诊断失败 → 产出新 Solver（代码 / 新 metric / 新阈值）→ 维护 archive 与 provenance | ✅（第一版冻结，见 §10） |
+
+**Kernel / Solver 分界原则（一句话）**：
+
+> Kernel 拥有所有**可从数据计算**的东西；Solver 拥有所有**需要猜测**的东西。
+
+**为什么 Instance 声明不可由 Improver 生成**：`Σ_tr` 决定什么规则可信、validator 决定什么算 `p₀(u) is validated false`（进而决定 `A⁻` 与 `d_ctrl`）。两者直接决定 Kernel 的裁决结果。让 Improver 写它们 = 让考生出考卷。Σ_tr = ∅ 已堵死其中最危险的一条，剩余风险面为 `Γ₀`、validators、ML 注册。
+
+---
+
+## 4. 四条不变量
+
+| | 内容 | 依据 |
+|---|---|---|
+| **R1** | 裁决权只在 Kernel。LLM 的输出永远是候选。 | `An LLM assertion alone is not evidence.` / `model confidence cannot reject a candidate.` / `Evaluation owns every verdict.` |
+| **R2** | Improver 的 fitness 只能来自 Kernel 的客观测量，不能是 LLM 自评。 | RSI 领域教训：反馈与留出分数方向一致率仅 53.1% |
+| **R3** | 演化**可以**改内部度量与内部阈值；**不可**改外部 fitness；且演化空间内任何东西**不得看见 golden label**。 | 边界是「不能碰标签」，不是「不能碰度量」 |
+| **R4** | 裁决记录 D 不进 fitness。 | `The record D ... does not alter the objective: finding more refutations is not itself a better answer.` |
+
+R3 的执行机制是 **capability 隔离**：metric 与 Solver 拿到的 ctx 里根本不含 golden，不靠约定。
+
+R4 防的是一个溯因特有的退化方向：若 fitness 含「发现更多反驳/竞争解释」，演化压力会立刻把系统推向「多挑刺」——coverage 不涨但 D 很热闹。演绎系统里不存在这个问题（无 rival 概念）。
+
+**R1 在运行时仍成立**：LLM_reason 提假设，但 `A proposed rule is only a candidate with predicates and bindings to check.`。§5.2 的 fallback（LLM guidance 用尽或禁用则退回 canonical order）必须保留——它既是健壮性保证，也是一个天然对照臂。
+
+---
+
+## 5. Kernel 的两个标准
+
+| | 检查内容 | 性质 |
+|---|---|---|
+| **K1** | answer 与 golden 的贴近度（含 reference-path F1，**必须接受 valid target-linked alternatives**） | 分数（外部 fitness） |
+| **K2** | `Claims(a) ⊆ Facts(C)`；C 中每条链的证书能被 independent replay checker 重放；D 结构完整；读法未被升级（statistical / model-relative 不得变成 entailment / causation） | **门槛，pass/fail，不进分数** |
+
+**为什么 K2 必需**：只有 K1 时，演化必然找到捷径——跳过整个 propose–challenge–certify 流程，让 LLM_reason 直接根据 question 猜答案。在 555 案金融 QA 上靠常识蒙对一部分是完全可能的，而 K1 会**奖励**它。
+
+K2 的四条来自论文 Synthesis 的答案一致性检查，且论文明说这些条件 `constrain natural-language generation by the same output contract used by the independent replay checker`。
+
+### 5.1 Σ_tr = ∅ 下 Kernel 能保证什么
+
+**能验**（客观、可判定）：
+- 匹配 h 是否真的是 Q 在 G 中的同态，且与 θ 一致
+- 每个谓词是否真的成立（属性 / 边 / ML / similarity）
+- 证书 DAG 是否无环、是否 target-linked、叶是否都属于 `E_O`（掩码后证据）
+- 反例见证 `h⁻` 是否真满足 X 且 `p₀(h⁻)` validated false
+- 账本每个分量
+
+**不能验**：结论是否为真。`chase(G, ∅, Γ₀) = Γ₀`，没有非平凡闭包可比对。
+
+Theorem 2 的三句话在 Σ_tr = ∅ 下的状态：
+
+| Theorem 2 | 状态 |
+|---|---|
+| 每条解释性断言在其**声明读法**下有认证支持 | ✅ 成立（读法永远是 statistical 或 model-relative） |
+| 只用 trusted 规则与精确证据的链，终端事实从叶前提演绎可得 | ❌ **空转**，前件永不满足 |
+| 每条实例级反驳都有已检验的反例见证 | ✅ 成立 |
+
+**对外表述口径**：只能说 conditional validity + 读法如实，**不得宣称演绎正确**。论文本身也写明 `Surviving finitely many challenges proves neither truth nor causation.`
+
+---
+
+## 6. 全代码生成下的安全边界
+
+已定：**Solver 整个代码由 LLM 生成**（不是「frozen 骨架 + 扩展点」）。
+
+这个选择的好处：**不需要预先猜对未来会在哪里变化**。骨架方案要求现在就列全所有变化维度，列漏了永远补不上。
+
+代价是安全边界被压缩到三个点，它们现在是**唯一**的防线：
+
+1. **Kernel 对外的 API**。Solver 内部随便写，但跟 Kernel 说话的方式固定：提交候选 motif → 拿回 grounded applications；请求检查 → 拿回 witness；提交链 → 拿回证书与裁决；申报成本 → 记账。这是 R1 的执行位置。
+2. **输出契约 `(a, C, D)` 的格式**。这是 K2 的执行位置。
+3. **Metric 接口的槽位**（见 §7）。实现随便写，接口不能变——否则「UNKNOWN 禁止当 0」与 capability 隔离无法保证。
+
+> **一句话边界**：Solver 可以任意重写「怎么提议、怎么攻击、怎么合成、怎么调度」，不能重写「什么算通过」。
+
+同理，五类 objection（premise / binding / counterexample / control / rival）是 **Kernel 会检查的集合**。Solver 能发明新的构造与排序方式，但**不能发明第六类**——那需要 Kernel 支持，属于 §11 的人工改 Kernel 路径。
+
+### 6.1 由此产生的四个硬要求
+
+**一、沙箱从可选变成必需。**
+骨架方案里非法变更「不可表达」，沙箱可省。全代码生成下什么都写得出来，只能靠隔离：
+
+- **必须让 golden label 文件在 Solver 的运行环境里根本不存在**，Kernel 作为独立服务
+- 静态 allowlist（禁 import、禁文件访问）留作**便宜的第一道过滤**，不作为安全保证
+- 参考 DGM：`build_dgm_container` → 打 patch → 跑 → 拷出 `model_patch.diff` → `cleanup_container`
+
+**二、个体 = 初始 Solver + 有序 patch 链，不是每轮重写整个代码。**
+「整个代码让 LLM 生成」指**产物形态**，不是**每轮从头生成**。若每轮重写，会同时失去：diff 能力、谱系归因、回滚、以及**已发现的好改动**（下一代从白纸开始，积累全丢）。
+
+必须抄 DGM 的 base-commit 技巧：先把父代状态 `git commit` 成 base，再让 agent 改，然后 `diff` 出本次变更 → 每个 patch 是最小可组合单元，链条可增量回放。
+
+**三、便宜的存活闸门在评测之前。**
+全代码生成下最常见的失败不是「策略差」，是「跑不起来」。
+
+**四、缓存 key 必须带版本号。**
+`(goal condition, schema fingerprint, solver_version_hash, prompt_version_hash)`。
+GARAgent 现状只按 goal 哈希（`jev_guide.md`：`The cache key is based on the goal, not the complete rule set, prompt, or model configuration`）。演化循环里这会让第 n+1 代读到第 n 代的 LLM 响应，**fitness 直接变假**，且假得很隐蔽。
+冷/热必须分开报：`A warm prefix cache or response cache must not be presented as cold-start performance.` 演化期 fitness 统一走**冷路径**。
+
+---
+
+## 7. Metric 注册表（Improver 增删指标的唯一入口）
+
+初始 metric 库 = 论文 §6.1 的 `a_obs` + `d_ctrl` + `Q_s = α·a_obs + β·d_ctrl`，实现为下述接口的实例。**α、β 论文里是 XX 占位符，须自定并在 search 前声明。**
+
+```
+Metric:
+  name, version
+  level        : application | motif | chain | chain-set
+  requires     : [rooted_matches(H_Q) | predicate_eval(H_X) | population
+                  | validator | certificate_dag | ledger_counters]
+  population   : vis | test | declared-subset      # test 类隐藏至答案冻结
+  compute(ctx) : -> Real[0,1] | UNKNOWN | error    # 三值
+  unknown_rule : 何时必须返回 UNKNOWN（显式声明，不可省略）
+  cost         : 消耗哪些账本分量
+  role         : admission_gate | scoring | tie_break | feedback_only
+  combinable   : 是否可进 Q_s 线性组合
+```
+
+槽位全部来自论文已有约束，不是新发明：
+
+| 槽位 | 论文依据 |
+|---|---|
+| `level` | `These states apply at different levels`；`Q_s(C,O)` 与 `Q_s(μ,O)` 分别定义在 chain 与 motif 上 |
+| `requires` | `a_obs` 需 `H_Q`/`H_X`；`d_ctrl` 需 population V + validator + **root 重绑定**（`The root binding in θ is removed for this computation; all other bindings remain unchanged`） |
+| `population` | `A⁻_vis` / `A⁻_test` 必须 disjoint，test 隐藏至答案冻结 |
+| `cost` | `Every match expansion and condition check is charged` |
+| `unknown_rule` | `If matching is incomplete for any required anchor, the aggregate score is unknown; a zero score requires exhaustive matching`；`Without validated controls, d_ctrl is unknown, not zero` |
+| `role` | `Target linkage gates scoring, and validation gates admission`；`Parsimony breaks ties`；`Quality annotations and pruning flags change none of these states` |
+
+**Kernel 强制四件事**：
+
+1. **静态校验**：`requires` 里的原语必须是 Kernel 暴露的；不得引用 golden label；`population = test` 只能配 `role = final_only`
+2. **capability 隔离**：ctx 里不传 golden（R3 的执行机制）
+3. **三值传播**：任一 UNKNOWN → 整体 UNKNOWN，**禁止当 0**（`Unknown quality is not treated as zero`）
+4. **计费真实**：申报的 cost 分量必须真被账本收取
+
+**容量上限**（依据 arXiv:2510.04399：可学习性保持要求 policy 可达族容量有界）：
+
+- metric 总数 ≤ K
+- 组合权重在有界单纯形（论文已是 `α, β ≥ 0, α + β = 1`）
+- 每个 metric 的计算成本有声明上界（附录 B：`We cap rooted-match expansions and predicate checks at XX`）
+- `role = admission_gate` 的 metric 另设更小上限（门槛类最危险）
+
+外部 fitness 始终一维（K1）+ 字典序成本，所以内部目标再复杂，存活与否仍由简单外部信号决定。
+
+**新 metric 的接受前置条件**：逐 metric 消融显示它有影响（论文 Exp-2：`remove one measure at a time to expose undetected failure modes`）。无影响的不留——只增容量不增信息，纯粹是过拟合风险。
+
+**修改主体要说准**：是 **Improver** 改，不是 Solver 自己改，也不是 Kernel 改。
+
+```
+Kernel 反馈（K1 + K2 + 账本 + 失败轨迹）
+  → Improver 读 → 提出新 metric / 改权重阈值 → 新 Solver patch → 再过 Kernel
+```
+
+**「改进度量」与「背答案」的分界线**：Improver 只能看到 **train split** 上的 golden 反馈；test split 全程不可见且只评一次。
+
+---
+
+## 8. 演化循环与闸门
+
+### 8.1 循环
+
+```
+1  Improver_v{n} + LLM_author  →  Solver_v{n}（以 patch 形式落在父代之上）
+2  Gate 0/A/B 静态与存活校验                        不过 → 淘汰，不进评测
+3  Solver_v{n} 跑 train 实例 → Kernel 裁决 + 记账 → K2 门槛 → K1 分数
+4  Gate C/D → 聚合 fitness，与现役做配对检验 + 负对照 → 接受/拒绝 → archive（keep_all）
+5  LLM_author 读诊断与账本 → 改 Improver → v{n+1}   【第一版冻结此步】
+6  val 用于选择，test 全程只评一次
+```
+
+### 8.2 闸门顺序（便宜的在前）
+
+```
+Gate 0  能否 import / 编译
+Gate A  静态 allowlist：无 golden 引用、无自带裁决逻辑、只经 Kernel API
+Gate B  smoke：跑一个小实例，Kernel 能否正常裁决
+────────── 以上都很便宜，不过就淘汰，不进正式评测 ──────────
+Gate C  成本归因守恒：|Σ分量 − 总 wall| / 总 wall ≤ 5%
+Gate D  分级评测 S1 → S2 → S3
+```
+
+**Gate C 的必要性有本组内部证据**：GARAgent `learned_cost_optimization.md` 记录过一次误诊——`SelectionPriorityForCandidate` 在 `GenerateStar` 内被调用，HDC encode 成本被记进 `generation_wall_ms` 而非 `score_wall_ms`，导致把一个方向诊断为「matching locality」问题、实施后又回退。
+
+> **对着归因错误的指标做优化的自改进循环，会演化出把成本挪进不计费桶的策略——这是结构性 reward hacking，不需要 agent 有任何恶意。**
+
+同时强制口径一致：所有候选与基线用同一 wall 口径，图加载 / 服务启动 / cold-start 单独报。
+
+### 8.3 分级评测
+
+| 级 | 内容 | 用途 |
+|---|---|---|
+| **S1** | 小集 | proposer 可读，用于生成与诊断 |
+| **S2** | 中集 | 选择用（val） |
+| **S3** | 留出集 | **只评一次，分数对 proposer 不可见** |
+
+依据：AIDE² 把选择分数完全藏起来后，reward hacking 从 55% 降到 32%。
+
+### 8.4 archive
+
+- 默认 `keep_all`：连退化的子代也留（Darwinian 而非 hill-climbing；当下退化的改动可能是通往更高分的踏脚石）
+- 每个个体落盘：patch 链、诊断记录、各 Gate 结果、账本、provenance
+- 选择用外部 fitness（K1 + 成本），**永远可算**（见 §9 的撤回说明）
+- 失败变更与负面结果留档（GARAgent 已有 `Failed direction (removed)` 的先例）
+
+---
+
+## 9. 溯因（而非演绎）带来的四条后果
+
+| | GARAgent（演绎） | 本项目（溯因） |
+|---|---|---|
+| 答案唯一性 | 闭包唯一（`chase terminates and is confluent`） | **多解**，certified rival 是一等公民 |
+| ground truth | `chase(G,Σ,Γ₀)` 可完整比对 | **无单一真值**；只有合成图 planted reference chains 或标注 reference path |
+| 正确性 | 可判定 | 拆两半：validity 可判定（Kernel）／quality 只能比较 |
+| fitness 信号 | 机器计数，客观稠密 | K1 贴近度（永远可算）+ 内部 Q（常 unknown） |
+| 失败的含义 | 没推出 = 失败 | 没解释 = gap；解释错 = refuted；**解释得平凡 = 合法但低质** |
+
+**后果一：合成 gMark 图是结构性必需，不是补充实验。**
+溯因在真实图上没有「这个解释对不对」的真值；Σ_tr = ∅ 后也不能退回闭包。论文的 plant GARs → 执行得 reference chains → 六类候选 (a)–(f) → component labels + pairwise preferences，是唯一能造出**密集内部梯度**的地方。
+
+**后果二（修正后的准确表述）：内部质量机制在 FinReflectKG 上空转。**
+无 validated controls → `d_ctrl` unknown → `Q_s` unknown → 论文的 `Improve` 只能按 coverage 换人，没法按质量换人。
+**这不会让演化停滞**（外部 K1 永远可算），但会让 Improver 改进质量机制时**拿不到内部反馈**，只能靠 555 案的粗粒度总分间接猜。
+→ 合成图的作用是**提供一门能批改的课**：plant controls → `d_ctrl` 可算 → 质量机制真的转起来。
+
+**后果三：D 绝不进 fitness**（已列为 R4）。
+
+**后果四：Kernel 只保证步骤合法，不保证结论为真**（见 §5.1）。
+
+### 9.1 数据分工
+
+| | 用途 | 理由 |
+|---|---|---|
+| **合成 gMark** | 演化期主战场 | plant statistical GARs + validated controls → 内部度量可算、信号稠密、可无限生成、难度可控；**不受 Σ_tr = ∅ 影响** |
+| **FinReflectKG-MultiHop（555 案）** | 留出与最终验收 | golden 真实、抗污染；但 coverage 二值稀疏（每案 `|A|=1` → `cov ∈ {0,1}`）、无 controls，**不适合当演化期 fitness** |
+
+---
+
+## 10. 两个 LLM 调用点
+
+| | LLM_author | LLM_reason |
+|---|---|---|
+| 何时运行 | 演化轮之间，离线 | 推理循环内，每实例、可能每轮 |
+| 输入 | 上一代 Solver 的表现统计 + 失败轨迹 + 账本 | schema/metadata S、declared inventory、proposal statistics、Evaluation outcomes |
+| 输出 | 新 Solver patch / 新 metric / 新阈值 | 候选规则模板、guidance record γ、答案文本 |
+| 计入 B？ | **不计**（演化成本单独记账） | **计入**（`B bounds graph operations, model calls, and elapsed time`） |
+| 权重 | 冻结 | 冻结 |
+| 调用方式 | **第一版也冻结** | **可演化——Improver 的主要产物之一** |
+
+可以是同一模型 ID，但必须是两个独立的、分开记账的调用点。DGM 用了不同模型（o1 诊断 + Claude 执行），因为诊断要强推理、执行要强工具使用。
+
+**LLM_reason 在论文里的三处**：metadata-guided LLM proposal（§5.1）、LLM-guided search policies 的三种调度与 γ（§5.2）、Synthesis 生成答案文本（§4）。Challenge Agent 的 rival objection 间接经 §5 同一通道。
+**Observation Agent 不是 LLM 调用点**——`entity linking and graph semantic parsing, whose output we take as given`，属 Instance 声明。
+
+**「模型冻结」≠「知识冻结」**：论文已有三个在权重之外累积知识的机制，且可审计、可回滚、可跨数据集携带——模板缓存（按 goal condition `g` 而非按数据集）、template-level rejection 记录、failed-candidate 缓存 + 裁决记录 D + 轨迹 π。
+
+**将来若要权重级改进**（第二阶段）：冻结 LLM 生成 → Kernel 校验通过的成功案例 → 蒸馏进小模型（LoRA）。**蒸馏模型的输出仍必须过 Kernel。** GARAgent 已有同类基础设施（`PolicyTrace` / `ProofDatasetBuilder` / `RelevanceTrainer`）。
+
+**放开 Level 2 的判据**：Level-1 在留出数据集上稳定跑出 retained gain，**且**负对照始终被判为不改进。两条不成立时，Level-2 只会放大噪声。
+
+---
+
+## 11. 谁写什么
+
+| 产物 | 谁写 | 何时 |
+|---|---|---|
+| Kernel | **人** | 一次，审计后冻结；新要求时手动改并升版本 |
+| Instance 声明 | 人 / 独立数据流程 | 换数据集时 |
+| 初始 Improver | **人** | 一次（第一版 Level-2 冻结） |
+| Solver 初始版 | LLM_author 借助 Improver | 演化第 0 代 |
+| Solver 后续版 | LLM_author，**以 patch 形式** | 每轮 |
+| 新 metric / 新阈值 | LLM_author（作为 Solver patch 的一部分） | 每轮 |
+| Improver 后续版 | LLM_author | **第一版不做** |
+| 推理时的候选与答案 | LLM_reason | 每次推理，计入 B |
+
+**Improver 不是「输入需求、输出代码」的程序**，而是 LLM_author 写代码时用的**那一整套支架**：
+
+- **契约文档**：Kernel API 形状、输出契约、禁止事项、已知的坑。对应 DGM 的 `coding_agent_summary`（其中护栏全是踩坑长出来的：禁 `while True`、工具要通用、别硬编码路径、依赖写进 requirements.txt 统一装）。**这份文档本身可演化**，是 Improver 最容易被改进的部分。
+- **诊断器**：读失败轨迹 + 账本 → 产出一条 issue。对应 DGM 的 `diagnose_problem`（更强模型、结构化 JSON 输出、解析失败重试）。
+- **archive + 选择策略**：谱系、provenance、`keep_all`。
+- **沙箱执行器**：建容器、回放 patch 链、跑、收 diff、清理。
+
+**人手写的只有 Kernel 与初始 Improver。Solver 一行都不手写。推理时不写代码**——CLI 跑一个实例只做推理，产出 `(a, C, D)`；写代码只发生在演化轮之间。
+
+### 11.1 人工改 Kernel 的三条纪律
+
+Kernel「冻结」指**演化空间改不了它**，不是人不能改。需要新 objection 类型、新裁决语义、新证书结构时，走的就是「人改 Kernel → 升版本 → 重新审计」这条设计好的路径。
+
+1. **版本化**：每次 run 的 manifest 记 Kernel 版本号。不同 Kernel 版本下的 fitness **不可比**。
+2. **改完重跑基线**：archive 里旧代分数全部作废，须在同一 Kernel 版本下重跑现役基线。
+3. **记录理由**：特别警惕一种无意行为——为了让当前 Solver 通过而放宽 K2。这不是作弊，是人之常情，所以变更理由必须落盘。
+
+---
+
+## 12. 三级证据与本项目怎么测
+
+| 证据级 | 测法 |
+|---|---|
+| **task gain** | 单个 Solver 在 S2 上优于现役 |
+| **retained gain** | 该 Solver 在**从未参与生成与选择**的 S3 上仍优于现役，且跨数据集迁移 |
+| **improver gain** | 相同预算下，`Improver_vN`（已在 k 个数据集上经历过失败-再演化）产出的 Solver 显著优于 `Improver_v0`（初始）产出的 Solver，**在同一个从未见过的数据集上** |
+
+第三条是本项目唯一的 RSI 主张所在。前两条只到 persistent self-improvement。
+
+**跨数据集的三档**：
+1. 同 schema 换子集（inter-year / cross-company）→ Improver 应零改动复用
+2. 换到不同 schema 的真实数据集 → **能**。引擎是通用的（论文形式化本身 schema-agnostic：`G=(V,E,L,FA)`、Ω 可数无限、GAR `Q[x̄](X→p₀)`、instance `I=(G≤t₀,Γ₀,Σ_tr,q,B)`），数据集通过 Instance 声明进来，不通过引擎代码
+3. 换到需要新推理语义的数据集（第六类 objection、不同裁决规则）→ **不能**，走 §11.1 人工改 Kernel
+
+**新数据集的机制是「失败驱动的再演化」**，不是预先为每个数据集生成引擎：
+
+```
+新数据集 → 用现有最佳 Solver 跑 → Kernel 报告失败实例 + 账本
+        → Improver 读失败 → 写新 Solver → Kernel 再验 → 接受/拒绝
+```
+
+---
+
+## 13. 模块划分
+
+```
+kernel/     graph · match · predicate(+validator registry) · derive
+            certificate · adjudicate · metric(registry+primitives+isolation)
+            ledger · replay · fitness(K1,K2)
+solver/     observe · hypothesize(3 通道) · challenge(5 类 objection)
+            synthesize · controller(Λ, Select, Transition, Assemble,
+            Invalidate, Improve) · metrics_impl
+improver/   contract(契约文档) · diagnose · propose · archive(lineage+provenance)
+            sandbox(容器执行器)
+eval/       populations(4 划分) · splits(golden train/val/test)
+            stats(配对检验+负对照) · harness(S1/S2/S3 分级)
+data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
+```
+
+---
+
+## 14. 实验纪律（继承论文与 GARAgent 既有约定）
+
+- **预注册**：主指标、留出切分、检验方法、负对照，在跑演化前写死并 commit。依据：`EXPERIMENT_PLAN.md` 的「已完成的实验不 retroactively 改判据；新增实验先冻结 goal、训练隔离和对照，再运行」
+- **配对检验**：同实例同 seed 配对；Wilcoxon signed-rank（重尾非正态）+ permutation test
+- **重复**：每个随机实验 5 次；先案内平均，再跨案报 95% 区间；run-level variation 单独报，不当独立案内证据
+- **负对照**：一个已知无效的 Solver 走完整选择流程，**必须被判为不改进**；若被判为改进，检验流程失效，全部结论作废
+- **平庸对照**：必须打过 (i) 手写启发式、(ii) 同空间随机/网格搜索、(iii) 直接训一个分类器。否则「演化」没有存在理由
+- **不用 LLM-as-judge** 评策略质量——有客观 golden 与 Kernel 校验，用 judge 是自找 reward hacking
+
+---
+
+## 15. 决策记录
+
+| 日期 | 决定 | 理由 / 提出者 |
+|---|---|---|
+| 12-20 | 项目定位＝用 RSI 架构实现论文的 reasoning，全新代码库，不改 GARAgent、不改论文 | 用户两次纠正 |
+| 12-21 | 架构＝Kernel + Solver + Improver + Fixed LLM | 用户提 Solver+Improver；助手补 Kernel |
+| 12-21 | 裁决权从 Solver 抽进 Kernel | 否则 verifier 在演化空间内部，可放宽自身裁决刷分（reward tampering） |
+| 12-21 | Instance 声明不可由 Improver 生成 | Σ_tr 与 validator 直接决定裁决结果 |
+| 12-21 | 本版 Σ_tr = ∅ | 用户决定；论文显式支持；顺带堵死篡改 Σ_tr 的刷分路径 |
+| 12-21 | Kernel 标准＝K1 golden 贴近度 + K2 输出契约可重放 | 用户提 K1；助手补 K2（防「不推理直接猜答案」） |
+| 12-21 | **R3 修正**：演化可改内部度量与阈值，不可改外部 fitness，不得见 golden | 用户指出内部衡量基于 observation 且 Improver 要能加新指标 |
+| 12-21 | Solver **全代码由 LLM 生成**（否决「骨架+扩展点」） | 用户决定；好处是不必预先猜变化维度 |
+| 12-21 | 第一版只做 Level-1（Improver 改 Solver），Level-2 冻结 | 嵌套评估成本高；先确认 fitness 信号可信 |
+| 12-21 | 演化期用合成 gMark，FinReflectKG 只做留出验收 | 后者 coverage 二值稀疏、无 controls |
+
+### 15.1 已撤回的判断（保留以免重犯）
+
+| 撤回内容 | 为什么错 |
+|---|---|
+| 「换数据集需三条前提，适配层是新架构部件」 | 论文形式化本身 schema-agnostic，所谓适配层就是已定义的 Instance 声明 `I=(G≤t₀,Γ₀,Σ_tr,q,B)`。用户用更简单的心智模型质疑后核对规格，确认过度设计 |
+| 「unknown / incomparable 候选会让演化停滞」 | 混淆了两层选择：内部 `Q_vis`（会 unknown，`Pending` 是正常状态）与外部 archive 选择（用 K1，**永远可算**）。演化循环是「招生」，只看统考分 |
+| 「α / β / τ_Q / b_m 必须全部冻结」 | 它们是**内部**参数，属可演化范围。冻结的应是外部 fitness 与 golden 可见性 |
+| 「合成图的作用是提供 ground truth」 | golden 已提供真值；合成图的真实作用是**提供内部度量的可计算性**（plant controls → `d_ctrl` 可算 → 内部有稠密梯度） |
+
+### 15.2 未决 / 待核实
+
+- **待核实卡点**：local mining 要求 `|V_g| ≥ n_mine`（`V_g` = 共享同一 goal condition `g` 的 anchor 组）。FinReflectKG 每案一个 target fact，若 555 案的 `g` 互不相同则 `V_g = 1`、挖掘通道不可用，系统退化成只剩 LLM 提议一条通道。需实际统计 target predicate 分布。补救方向：跨案聚合挖掘（论文说 mining 是对 anchor group 的 ℓ-hop 邻域**联合**挖掘），但须小心 masking 与四 population 纪律。
+- **Metric 容量上限 K 的具体值**、`admission_gate` 类的更小上限。
+- **α、β 初值**（论文为 XX 占位符）。
+- **K1「贴近 golden」的具体度量**：answer 实体匹配？文本相似？reference-path F1 的权重？valid alternative 的判定器怎么实现（论文说 `An independent graph checker also accepts valid, target-linked alternatives`）。
+- **技术栈与语言**（架构已定，尚未选型）。
+- **SageGraph 是否已有其他实现**：仅在 GARAgent 仓库范围内确认无 abduction/challenge/certificate 代码；全局搜索因超时未完成。
+
+---
+
+## 16. 文档状态
+
+| 文件 | 状态 |
+|---|---|
+| `docs/architecture.md` | **本文，架构基准** |
+| `docs/paper.pdf` | 规格来源（SageGraph 匿名投稿草稿，实验章节全为 XX 占位符） |
+| `docs/rsi-survey.md` | 领域调研，有效 |
+| `docs/rsi-pattern-dgm.md` | DGM 代码级模式拆解，有效（本项目多处参考其 patch 链 / 闸门顺序 / archive 策略） |
+| `docs/rsi-design.md` | **已废弃**：§3–§7 瞄的是演化 GARAgent 的策略分配器，与项目定位不符。§8 的深度协议方法论仍有参考价值 |
