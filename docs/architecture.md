@@ -417,6 +417,9 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 12-21 | Solver **全代码由 LLM 生成**（否决「骨架+扩展点」） | 用户决定；好处是不必预先猜变化维度 |
 | 12-21 | 第一版只做 Level-1（Improver 改 Solver），Level-2 冻结 | 嵌套评估成本高；先确认 fitness 信号可信 |
 | 12-21 | 演化期用合成 gMark，FinReflectKG 只做留出验收 | 后者 coverage 二值稀疏、无 controls |
+| 12-21 | 语言方案 **A′**：Kernel + Solver 用 C++20，Improver + eval + data 用 Python | 用户选 A（全 C++）后问「会有什么问题」；助手列七条（§15.3），提出 A′ 把 LLM 交互与统计隔离到 Python，用户采纳 |
+| 12-21 | 图计算与并行能力由 `third_party/MatrixGraph` 子模块提供 | 用户指定；SSH URL 添加，pin `heads/main @ 78261e1e` |
+| 12-21 | Kernel API 契约定稿（五个头文件 + 契约探针） | 第一个构建目标；它是唯一冻结的表面，定错要全量返工 |
 
 ### 15.1 已撤回的判断（保留以免重犯）
 
@@ -427,14 +430,64 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 「α / β / τ_Q / b_m 必须全部冻结」 | 它们是**内部**参数，属可演化范围。冻结的应是外部 fitness 与 golden 可见性 |
 | 「合成图的作用是提供 ground truth」 | golden 已提供真值；合成图的真实作用是**提供内部度量的可计算性**（plant controls → `d_ctrl` 可算 → 内部有稠密梯度） |
 
-### 15.2 未决 / 待核实
+### 15.2 已解决的原未决项（2026-12-21 核实）
 
-- **待核实卡点**：local mining 要求 `|V_g| ≥ n_mine`（`V_g` = 共享同一 goal condition `g` 的 anchor 组）。FinReflectKG 每案一个 target fact，若 555 案的 `g` 互不相同则 `V_g = 1`、挖掘通道不可用，系统退化成只剩 LLM 提议一条通道。需实际统计 target predicate 分布。补救方向：跨案聚合挖掘（论文说 mining 是对 anchor group 的 ℓ-hop 邻域**联合**挖掘），但须小心 masking 与四 population 纪律。
-- **Metric 容量上限 K 的具体值**、`admission_gate` 类的更小上限。
-- **α、β 初值**（论文为 XX 占位符）。
-- **K1「贴近 golden」的具体度量**：answer 实体匹配？文本相似？reference-path F1 的权重？valid alternative 的判定器怎么实现（论文说 `An independent graph checker also accepts valid, target-linked alternatives`）。
-- **技术栈与语言**（架构已定，尚未选型）。
+**① 待核实卡点：FinReflectKG 的 goal condition 分布 → 挖掘通道可用。**
+
+实测 `GraphRAG/data/FinReflectKG-MultiHopQA/final_master_dataset.json`（555 案）：
+
+| | 数量 |
+|---|---|
+| 不同 `pattern` | **19** |
+| 不同末端关系 | **2**（FIN_METRIC 546 / FIN_INST 9） |
+| 不同首关系 | 8 |
+| 只出现 1 次的 pattern | **0**（min = 2） |
+| 出现 ≥5 次的 pattern | 17 个，覆盖 **550/555** 案 |
+| pattern 频次 | max 68 / 中位 33 |
+
+19 种 pattern **全部**以 `... -> Discloses -> FIN_METRIC` 结尾。按论文口径 `V_g = {v ∈ A | (v,g) ∈ F}`：`g` 取目标关系则 `V_g ≈ 555`；取完整 pattern 则 `V_g ∈ [2, 68]`。**两种口径下 `|V_g| ≥ n_mine` 都成立**，原担忧（退化成只剩 LLM 提议一条通道）被证伪。
+
+附带结论：**该 benchmark 的多样性在路径形状，不在目标。** 因此 test split 应**按 pattern 整体留出**（held-out 的是从未见过的路径形状），比按案随机切更强，且正好对上论文 Exp-5 的 `we hold out logical patterns, relation types, derivation depths`。天然分层还有 `hop_count`（2:290 / 3:265）与 `document_relationship`（intra 270 / inter_same 231 / inter_cross **54**，末层很小，注意统计功效）。
+
+**② K1「贴近 golden」的具体度量 → reference-path F1，不用文本相似度。**
+
+原始数据的 `answer` 字段是整段自由文本（含数字、chunk 引用、多句论证），文本相似度既不稳定也不可解释，而 LLM judge 被 §14 禁止。但数据带 `path_data`（`start_node` / `hop_1_rel` 含 `source_file`、`page_id`、`chunk_id`、`chunk_text`），即论文说的 reference path；论文在该 workload 上报的本来就是 `reference-path F1, valid-alternative acceptance, and certified target coverage` 三项**结构量**。
+
+其中 `valid-alternative acceptance` **不需要单独实现**：它等价于 K2 通过 + target-linked。论文 `An independent graph checker also accepts valid, target-linked alternatives` 说的就是这件事。
+
+**③ 技术栈与语言 → A′。**
+
+| 层 | 语言 |
+|---|---|
+| Kernel + Solver（推理时执行） | **C++20**，Solver 编成独立 `.so`，禁 `.cu` |
+| Improver + eval + data（演化时执行） | **Python** |
+
+切分标准是「这段代码什么时候跑」。纯 A（全 C++）被否决的七条理由见 §15.3；A′ 保留了 A 的全部好处（Kernel 直吃 MatrixGraph 的 C++/GPU 路径、类型系统贯穿推理语义），同时把 LLM 交互与统计挪到 Python。
+
+图计算与并行能力由 `third_party/MatrixGraph` 提供（子模块，`heads/main @ 78261e1e`）。注意 MatrixGraph 的子图同构（LFTJ / WOJ）是**纯拓扑**匹配，不含论文需要的属性谓词、跨边比较、ML 谓词、rooted 约束、θ 一致性与 incomplete→unknown 语义——那一层要自己在其上实现，分工与 GARAgent 的 `core/matching` + `core/gar/eval.h` 相同。MatrixGraph **无 Python 绑定**（`tools/python/` 是辅助脚本，全仓库无 `PYBIND11_MODULE`）。
+
+### 15.3 纯 A（全 C++）被否决的七条理由
+
+保留以免日后重提。按严重性排序：
+
+1. **C++ 的 UB 会静默污染 fitness**（最严重）。Python 的失败是响的（抛异常），C++ 的失败可能不崩不报只算错：少枚举几个 rooted match → `a_obs` 偏高 → 错误候选被选中；环检测漏一条边 → K2 误判通过；账本计数器未初始化 → Gate C 看起来正常。**三种都不报错，只会让选择偏向错误方向且事后无法归因。**
+2. **LLM 交互在 C++ 里是最难的一块**，恰好与「只需单独处理 LLM 内容」的直觉相反：HTTP 要 libcurl、JSON 要 nlohmann、流式/重试/退避/异常安全全手写，而「模型没按格式吐 JSON」是每轮都会遇到的常态（DGM 的 `diagnose_problem` 带 `max_attempts=3` 递归重试正是为此）。
+3. **编译时间进内层循环**。可用三条纪律压住：Solver 禁 `.cu`（绕开 nvcc）、Kernel + MatrixGraph 预编译成静态库、Solver 编成独立 `.so` 每轮只重编它。
+4. **LLM 生成 C++ 的失败率高、反馈回环长**。DGM 专设 `is_compiled_self_improve` 闸门说明「编译不过」是常态；C++ 的模板/链接错误信息对 LLM 远难消化，Gate 0 淘汰率上升直接乘在 LLM_author 的 token 成本上。
+5. **静态 allowlist 在 C++ 里难做**：要处理宏、模板、条件编译、链接期符号，一个藏在宏里的 `#include` 就能绕过。安全更依赖容器级隔离，「非法变更不可表达」这道便宜防线消失。
+6. **patch 链的 diff 质量差**：声明与定义分离使一个逻辑改动散在 `.h`/`.cpp` 两处，头文件改动级联重编，直接影响谱系归因——而那是 improver gain 的证据基础。
+7. **评测与数据侧生态摩擦**：baseline（AbductiveKGR / DARK / HypoAgent / FalsifyAgent / RoG）几乎都是 Python；gMark 生成器、分层 split、Wilcoxon、permutation test 在 Python 是 scipy 一两行。
+
+A 的三个真实好处（A′ 全部保留）：Kernel 直吃 MatrixGraph 的 C++/GPU 路径零胶水；类型系统贯穿 Kernel 与 Solver，使论文的 `Each interface carries a checkable data object, not conversation` 由**编译器强制**而非约定；与既有代码资产（GARAgent 的 `core/matching`、`core/gar/eval.h`、`MatchBackend`）同栈。
+
+### 15.4 仍未决
+
+- **Metric 容量上限**：`kMaxMetrics = 8`、`kMaxAdmissionGateMetrics = 2` 为暂定值（`kernel/include/rsi/kernel/metric.h`）。
+- **α、β 初值**（论文为 XX 占位符，`Instance` 里暂用 0.5/0.5）。
+- **τ_Q、b_m、n_min、τ_ce**（`Instance` 里目前全是 0 占位）。Σ_tr = ∅ 后 `n_min`/`τ_ce` 从边缘参数变成**主导参数**（模板淘汰全走统计路径），须 search 前冻死并做敏感性分析（论文 Exp-6）。
+- **`SolverApi` 与 `GuidanceApi` 是否合并**：目前是两个基类（mixin），因为 C++ 无法在已定义类里追加纯虚函数而不破坏 ABI。若 ABI 尚未对外冻结，合并更干净。见 `docs/kernel-api.md` §4.2。
 - **SageGraph 是否已有其他实现**：仅在 GARAgent 仓库范围内确认无 abduction/challenge/certificate 代码；全局搜索因超时未完成。
+- **MatrixGraph 构建前置**：嵌套子模块（yaml-cpp / gflags / oneTBB / googletest）未 init，其中三个是 HTTPS URL（本机需走 SSH 或 `insteadOf`）；`CUDA_ARCHITECTURES` 需从默认 `sm_70` 改为 **sm_86**（4× RTX 3090）；`dependencies.sh` 含 `sudo apt-get install`，需确认后执行。
 
 ---
 
@@ -443,7 +496,10 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 文件 | 状态 |
 |---|---|
 | `docs/architecture.md` | **本文，架构基准** |
-| `docs/paper.pdf` | 规格来源（SageGraph 匿名投稿草稿，实验章节全为 XX 占位符） |
+| `docs/kernel-api.md` | Kernel API 契约的设计说明（七个设计决定、术语对齐陷阱、已知不完美、验证结果与复现命令、下一批工作） |
+| `docs/paper.pdf` | 规格来源（SageGraph 匿名投稿草稿，实验章节全为 XX 占位符）。**未入库**（`.gitignore`，二进制） |
 | `docs/rsi-survey.md` | 领域调研，有效 |
 | `docs/rsi-pattern-dgm.md` | DGM 代码级模式拆解，有效（本项目多处参考其 patch 链 / 闸门顺序 / archive 策略） |
 | `docs/rsi-design.md` | **已废弃**：§3–§7 瞄的是演化 GARAgent 的策略分配器，与项目定位不符。§8 的深度协议方法论仍有参考价值 |
+
+代码状态：`kernel/include/rsi/kernel/*.h`（五个头文件，冻结表面，全部为声明）+ `kernel/tests/solver_contract_probe.cc`（编译期契约检查）。实现尚未开始，见 `docs/kernel-api.md` §6。
