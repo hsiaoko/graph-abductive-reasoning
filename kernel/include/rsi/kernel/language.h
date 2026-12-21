@@ -247,6 +247,14 @@ struct AdjudicationEntry {
 // 叶前提属于 E_O。
 struct Chain {
   std::vector<CertificateRef> steps;  // 按依赖序
+
+  // M^c_keep：本链保留的 motif 集。
+  //
+  // 必须有这一栏，否则 chain-set 级度量无法实现。论文 §6.1：
+  //   Q_s(C,O) = (1/|R_C|) Σ_{μ∈R_C} Q_s(μ,O)，其中 R_C = ∪_{c∈C} M^c_keep
+  // steps 是不透明证书句柄，从它到不了 motif，所以聚合量要显式带在这里。
+  std::vector<Motif> retained_motifs;
+
   VertexId target_anchor = kInvalidVertex;
 };
 

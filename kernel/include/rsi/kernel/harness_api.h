@@ -112,6 +112,31 @@ struct Instance {
   double counterexample_rate_tau = 0.0;        // τ_ce
 };
 
+// Instance 的边界守卫。
+//
+// Instance 由 Python 侧 loader 从外部数据（JSON / CSR / 规则文件）构造，
+// 属系统边界，因此校验放这里一处，而不是让每个下游消费者各自防御。
+//
+// 每条都对应一个**静默**失败模式——即不报错、只让结果看起来像别处的 bug：
+//   beam_width == 0                  → M_keep 恒空 → coverage 恒 0，
+//                                      看起来像 Solver 提不出候选
+//   counterexample_min_samples == 0  → 统计拒绝规则 n_vis ≥ n_min 首个样本即触发，
+//                                      所有 statistical 模板被一次性清空。
+//                                      Σ_tr = ∅ 时这是主导参数（architecture.md §5.1）
+//   min_charge_epsilon ≤ 0           → 论文终止性证明的前提（严格预算进展）不成立，
+//                                      Solver 可能无限循环而不被看门狗拦住
+//   finalization_reserve_ratio ∉ [0,1) → B_s 为负或吞掉全部预算，定稿付不起
+//   alpha + beta ≠ 1                 → 违反论文的单纯形约束
+//   controls_visible ∩ controls_test ≠ ∅ → 违反论文「two fixed, disjoint sets」，
+//                                      且会让 test 控制经 repair 路径泄漏（R3）
+//   use_quality == true 但 controls_visible 为空
+//                                    → Q_s 恒为 unknown，目标函数的质量分量空转。
+//                                      此时应显式设 use_quality = false 并记录理由
+//                                      （architecture.md §15.2 ②）
+//
+// 返回 false 时 *error 说明第一条不满足的约束。
+bool ValidateInstance(const Instance& instance, std::string* error);
+
 // 目标函数声明。
 //
 // 论文的字典序：Obj(C,O) = (1 − cov(C,O), 1 − Q_vis(C,O))，最小化。

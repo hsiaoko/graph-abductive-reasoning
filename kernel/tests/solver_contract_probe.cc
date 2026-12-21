@@ -1,19 +1,26 @@
 // Solver 契约探针。
 //
-// 这不是单元测试，是**编译期契约检查**：它模拟一份 LLM 生成的 Solver，
-// 只 include 窄腰头文件 solver_api.h，并逐项使用 SolverApi 的每个方法。
-// 编译通过即证明三件事：
+// 模拟一份 LLM 生成的 Solver：只 include 窄腰头文件 solver_api.h，
+// 逐项使用 SolverApi 的每个方法，并实现一个真实的论文度量（a_obs）。
+//
+// 编译期证明三件事：
 //   1. solver_api.h 自包含，生成代码不需要额外 include
-//   2. SolverBase / SolverApi 的签名可被外部实现（ABI 稳定）
-//   3. solver_api.h 不传递引入 harness_api.h —— 即 R3 的 capability 隔离
-//      在文件边界上成立，生成代码物理上拿不到 golden 的类型定义
+//   2. SolverBase / SolverApi / Metric 的签名可被外部实现
+//   3. **契约可实现**——a_obs 能用 MatchQuery 写出来。这条是回归防护：
+//      重构前 MetricContext 交出的是两个只有前置声明、全仓库无定义的
+//      opaque 类型（MatchEngine / ValidatorSet），任何 metric 都写不出来，
+//      而五个头文件当时全部通过 -fsyntax-only。语法检查测不到这种缺陷。
 //
-// 第 3 条由 CI 单独用 `g++ -H` 核对（见 docs/kernel-api.md §5），
-// 因为它无法在 C++ 内部表达。
+// 运行期证明两件事（main 的退出码即断言）：
+//   4. 声明了 kMatchQuery 却拿到空 ctx 时返回 Error，不是静默的 0
+//   5. Error 态不携带数值（as_optional 为 nullopt）
 //
-// Gate A（architecture.md §8.2）的静态校验会以本文件为最小正例：
-// 任何生成代码若能通过同样的 include 集合编译，就满足了窄腰约束的形状部分；
-// 语义部分（不自判裁决、不访问文件系统）另由扫描器检查。
+// include 边界（solver_api.h 不得传递引入 harness_api.h）无法在 C++ 内部表达，
+// 由 scripts/check_kernel_contract.sh 用 `g++ -H` 单独核对。
+//
+// Gate A（architecture.md §8.2）的静态校验以本文件为最小正例：生成代码若能
+// 通过同样的 include 集合编译，就满足了窄腰约束的形状部分；语义部分
+// （不自判裁决、不访问文件系统）另由扫描器检查。
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -23,6 +30,65 @@
 namespace rsi::kernel_test {
 
 namespace k = rsi::kernel;
+
+// 论文 §6.1 的 a_obs，用 MatchQuery 实现。
+//
+// 放在探针里不是为了当生产实现（那属 solver/metrics_impl），而是为了证明
+// 契约**可实现**：这批重构前 MetricContext 交出的是两个只有前置声明、
+// 全仓库无定义的 opaque 类型，任何 metric 都写不出来。能编译出这个类，
+// 就是缺陷已修的证据。
+//
+//   a_obs(μ,O,G) = (1/|A|) Σ_{v∈A} t_Q² · c_X
+//   t_Q = n_Q/(n_Q+1)，c_X = n_X/n_Q（n_Q == 0 时为 0）
+//   合并即 n_X·n_Q/(n_Q+1)²
+class ObservationAlignment final : public k::Metric {
+ public:
+  const k::MetricDescriptor& descriptor() const noexcept override {
+    return descriptor_;
+  }
+
+  k::Score Compute(const k::MetricContext& ctx) const override {
+    // requires 未声明 kMatchQuery 时 Kernel 不会填充 matches。
+    if (ctx.matches == nullptr || ctx.motif == nullptr ||
+        ctx.observation == nullptr) {
+      return k::Score::Error();
+    }
+    const auto& anchors = ctx.observation->anchors;
+    if (anchors.empty()) return k::Score::Unknown();
+
+    double sum = 0.0;
+    for (const k::VertexId v : anchors) {
+      const k::MatchCount n_q = ctx.matches->CountRooted(*ctx.motif, v);
+      const k::MatchCount n_x =
+          ctx.matches->CountSatisfyingAntecedent(*ctx.motif, v);
+      // 论文附录 B：匹配不穷尽则分数为 unknown，不得用部分匹配估计替代。
+      // 这条对任一 anchor 成立即整体 unknown。
+      if (!n_q.exhaustive || !n_x.exhaustive) return k::Score::Unknown();
+      if (n_q.count == 0) continue;  // 该 anchor 贡献 0，但匹配是穷尽的
+      const double dq = static_cast<double>(n_q.count);
+      const double dx = static_cast<double>(n_x.count);
+      sum += dx * dq / ((dq + 1.0) * (dq + 1.0));
+    }
+    return k::Score::Value(sum / static_cast<double>(anchors.size()));
+  }
+
+ private:
+  // unknown_rule 是三值语义唯一的文档化位置，不可省略。
+  k::MetricDescriptor descriptor_{
+      .name = k::kMetricObservationAlignment,
+      .version = "probe",
+      .level = k::MetricLevel::kMotif,
+      .role = k::MetricRole::kScoring,
+      .population = k::MetricPopulation::kVisible,
+      .requires_set = k::MetricRequires::kMatchQuery,
+      .combinable = true,
+      .cost = {k::CostComponent::kGraphOp, k::CostComponent::kPredicateEval},
+      .unknown_rule =
+          "任一 anchor 的 rooted 匹配未穷尽（MatchCount::exhaustive == false）"
+          "时返回 Unknown；anchors 为空时返回 Unknown。"
+          "不得在部分匹配上返回估计值，也不得把 Unknown 当 0。",
+  };
+};
 
 // 一个刻意「什么都不做但把每个接口都碰一遍」的 Solver。
 class ProbeSolver final : public k::SolverBase {
@@ -35,8 +101,13 @@ class ProbeSolver final : public k::SolverBase {
     return id;
   }
 
-  // 返回空 metric 集是合法的：Kernel 只在上限时拒绝，不在下限时拒绝。
-  std::vector<std::unique_ptr<k::Metric>> MakeMetrics() override { return {}; }
+  // 返回一个真实 metric，证明 MakeMetrics 的形状可用。
+  // 上限检查在 Kernel 侧：超过 kMaxMetrics 时拒绝整个 Solver 而非静默截断。
+  std::vector<std::unique_ptr<k::Metric>> MakeMetrics() override {
+    std::vector<std::unique_ptr<k::Metric>> metrics;
+    metrics.push_back(std::make_unique<ObservationAlignment>());
+    return metrics;
+  }
 
   k::Solution Run(k::SolverApi& api, const k::Observation& obs) override {
     // --- 只读视图 -------------------------------------------------------
@@ -136,5 +207,20 @@ class ProbeSolver final : public k::SolverBase {
 int main() {
   rsi::kernel_test::ProbeSolver solver;
   const auto id = solver.identity();
-  return id.solver_version.empty() ? 1 : 0;
+  if (id.solver_version.empty()) return 1;
+
+  // 行为断言：契约不只要求「能编译」，还要求三值语义在缺能力时走 Error 而非
+  // 静默返回 0。空 ctx 意味着 Kernel 未填充声明过的 kMatchQuery，属契约违反。
+  auto metrics = solver.MakeMetrics();
+  if (metrics.size() != 1) return 2;
+  const auto& descriptor = metrics[0]->descriptor();
+  if (descriptor.name != rsi::kernel::kMetricObservationAlignment) return 3;
+  if (descriptor.unknown_rule.empty()) return 4;
+
+  const rsi::kernel::MetricContext empty_ctx;
+  const auto score = metrics[0]->Compute(empty_ctx);
+  if (!score.is_error()) return 5;
+  if (score.as_optional().has_value()) return 6;  // Error 不得携带数值
+
+  return 0;
 }
