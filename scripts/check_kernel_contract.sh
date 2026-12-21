@@ -30,7 +30,7 @@ echo "Kernel 契约 pin（$CXX $STD）"
 # --- 1. 每个头文件自包含 ---------------------------------------------------
 # 生成代码只 include 它需要的那一个头文件，因此每个头都必须能独立编译。
 echo
-echo "[1/5] 头文件自包含"
+echo "[1/6] 头文件自包含"
 for h in "$INCLUDE_DIR"/*.h; do
   name=$(basename "$h")
   if out=$($CXX $STD $WARN $INC -fsyntax-only -x c++ "$h" 2>&1); then
@@ -45,7 +45,7 @@ done
 # 证明 SolverBase / SolverApi / Metric 的签名可被外部实现，
 # 且论文度量 a_obs 能用 MatchQuery 写出来（契约可实现性）。
 echo
-echo "[2/5] 契约探针编译链接"
+echo "[2/6] 契约探针编译链接"
 if out=$($CXX $STD $WARN -Wpedantic $INC -o "$BIN" "$PROBE" 2>&1); then
   pass "编译链接"
 else
@@ -56,7 +56,7 @@ fi
 # --- 3. 探针运行期断言 ---------------------------------------------------
 # main 的退出码即断言：缺能力时走 Error 而非静默 0，且 Error 不携带数值。
 echo
-echo "[3/5] 探针运行期断言"
+echo "[3/6] 探针运行期断言"
 if [ -x "$BIN" ]; then
   if "$BIN"; then
     pass "6 条断言（退出码 0）"
@@ -71,7 +71,7 @@ fi
 # R3 要求演化空间不得看见 golden label。隔离靠「不提供」而非约定，
 # 因此这条必须机械核对：harness_api.h 在探针 include 树中出现次数须为 0。
 echo
-echo "[4/5] include 边界（R3 capability 隔离）"
+echo "[4/6] include 边界（R3 capability 隔离）"
 count=$($CXX $STD $INC -H -fsyntax-only "$PROBE" 2>&1 | grep -c "$GOLDEN_HEADER")
 if [ "$count" -eq 0 ]; then
   pass "探针 include 树中 $GOLDEN_HEADER 出现 0 次"
@@ -83,7 +83,7 @@ fi
 # 第 4 项查的是当前探针；这一项查的是规则本身，覆盖将来 LLM 生成的 Solver。
 # Gate A 的静态校验以此为依据：只需查 include 列表，不需要数据流分析。
 echo
-echo "[5/5] solver/ include 规则"
+echo "[5/6] solver/ include 规则"
 if [ -d solver ]; then
   hits=$(grep -rln "rsi/kernel/$GOLDEN_HEADER" solver/ 2>/dev/null)
   if [ -z "$hits" ]; then
@@ -95,6 +95,28 @@ if [ -d solver ]; then
 else
   pass "solver/ 尚不存在，跳过（规则在生成代码落地时生效）"
 fi
+
+# --- 6. 边界守卫的行为测试 ------------------------------------------------
+# ValidateInstance 是 Instance 声明进入系统的那道边界。
+# 每条检查配一个「只破坏这一个字段」的用例；缺了这一步，
+# 一个恒返回 false 的实现也能通过除基线外的所有断言。
+echo
+echo "[6/6] ValidateInstance 行为测试"
+VBIN="${TMPDIR:-/tmp}/rsi_validate_instance_test"
+if out=$($CXX $STD $WARN -Wpedantic $INC -o "$VBIN" \
+         kernel/src/validate_instance.cc \
+         kernel/tests/validate_instance_test.cc 2>&1); then
+  if vout=$("$VBIN" 2>&1); then
+    pass "$(printf '%s' "$vout" | grep -c '^  ok') 条断言全过"
+  else
+    fail "断言未全过"
+    printf '%s\n' "$vout" | grep '^  FAIL' | sed 's/^/        /'
+  fi
+else
+  fail "编译失败"
+  printf '%s\n' "$out" | head -12 | sed 's/^/        /'
+fi
+rm -f "$VBIN"
 
 echo
 rm -f "$BIN"

@@ -149,23 +149,27 @@ pin 已固化为脚本，不再是散在文档里的命令：
 scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 ```
 
-五项检查：
+六项检查：
 
 | # | 检查 | 当前结果 |
 |---|---|---|
-| 1 | 五个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
+| 1 | 六个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
 | 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
 | 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
 | 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
 | 5 | `solver/` 下无文件 include `harness_api.h` | GREEN（目录尚不存在，规则在生成代码落地时生效） |
+| 6 | `ValidateInstance` 行为测试 15 条断言 | GREEN |
 
-**负向测试**（证明第 4、5 项有牙，而不是永不失败的摆设）：
+**负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
 | 注入的违规 | 结果 |
 |---|---|
 | 探针追加 `#include "rsi/kernel/harness_api.h"` | 第 4 项 RED，脚本退出码 **1** |
-| 新建 `solver/bad.cc` 含同一 include | 第 5 项 RED，脚本报出违规文件路径 |
-| 还原后复跑 | 全 GREEN，退出码 **0** |
+| 新建 `solver/bad.cc` 含同一 include | 第 5 项 RED，报出违规文件路径 |
+| `ValidateInstance` 开头注入 `return true` | 第 6 项 RED，**12 条断言 FAIL**，退出码 **1** |
+| 三次还原后复跑 | 全 GREEN，退出码 **0** |
+
+第三条负向测试里有个细节值得记：恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 
 第 4、5 项是**实质性结果**，不只是风格检查：它们证明 R3 的 capability 隔离在文件边界上机械成立。LLM 生成的 Solver 代码若试图 include golden 侧头文件，Gate A 只需查 include 列表就能拒绝，不需要做数据流分析。
 
@@ -173,17 +177,21 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 ---
 
-## 6. 下一批要做的
+## 6. 进度与下一批
 
-按依赖顺序：
+已完成：
 
-1. **`kernel/CMakeLists.txt` 与 MatrixGraph 接线**。前置：MatrixGraph 的嵌套子模块（yaml-cpp / gflags / oneTBB / googletest）未 init，其中三个是 HTTPS URL，本机需走 SSH 或配 `insteadOf`；`CUDA_ARCHITECTURES` 要从默认 `sm_70` 改成 **sm_86**（4× RTX 3090）。`dependencies.sh` 会 `sudo apt-get install`，**需要你确认后我才跑**。
-2. **`MatchQuery` 的 Kernel 实现**：rooted 匹配 + θ 一致性 + `exhaustive` 判定 + 预算截断。这是最重的一块，也是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础。
-3. **`ValidateInstance` 的实现与 `LoaderRegistry`**：`Instance` 的边界守卫已在头文件声明了七类静默失败模式，需要落地。
-4. **`SyntheticGMarkLoader`**：演化期主战场，且是唯一能提供 `A⁻` 的来源。
-5. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
+- ~~`ValidateInstance` 的实现~~ → `kernel/src/validate_instance.cc`，11 类约束，15 条断言，已入 pin 第 6 项
+- ~~MatrixGraph 构建~~ → `lib/libmatrixgraph_core.a`（96 MB，28 个 target，0 error）。`GARDeduce::Run` 与 `SetGraph` 符号已定义，6 个 kernel launcher 的定义与引用一一配对，可链接
+- ~~frozen 参数暂定值~~ → `params.h`
 
-`FinReflectKgLoader` 可以晚一点——它只在最终验收用（architecture.md §9.1）。
+下一批按依赖顺序：
+
+1. **`kernel/CMakeLists.txt`**：把 Kernel 编成静态库，链接 `third_party/MatrixGraph/lib/libmatrixgraph_core.a` 与 bundled oneTBB。工具链固定为 g++-13 + `CUDA_ARCHITECTURES=86`（见 §7.4）。
+2. **`MatchQuery` 的两个后端**。CPU 后端先做（小图与单元测试不该依赖 GPU），委托 `GARDeduce` 的 GPU 后端后做。两者共用同一套「Rule → GARPatternArrays + GARPredicate[] + GARAttrColumnSet」翻译层，以及同一套 embedding 分桶与 θ 后过滤逻辑（§7.2）。
+3. **`SyntheticGMarkLoader`**：演化期主战场，且是唯一能提供 `A⁻` 的来源。
+4. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
+5. **`LoaderRegistry` 与 `FinReflectKgLoader`**。后者可以晚一点，它只在最终验收用（architecture.md §9.1）。
 
 **暂定值已固定，不再待确认**（改动等同一次 Kernel 版本升级，走 §11.1）：
 
