@@ -202,11 +202,19 @@ enum class CostComponent : std::uint8_t {
   kCertificate,    // 证书组装与依赖闭包检查
   kInvalidation,   // Invalidate 及其幂等重开
   kWall,           // 墙钟时间
+  kCount,          // 哨兵，不是合法分量；新分量加在它之前
 };
 
-inline constexpr std::size_t kCostComponentCount = 6;
+// 由哨兵推导，追加新分量时自动更新，不需要手工同步计数。
+inline constexpr std::size_t kCostComponentCount =
+    static_cast<std::size_t>(CostComponent::kCount);
 
-const char* CostComponentName(CostComponent c) noexcept;
+// 哨兵引入了一个非法枚举值，因此在边界处显式挡住。
+// 调用点（Charge / 账本数组下标）用它做一次判断，而不是在每个消费者里
+// 重复「别忘了 kCount 不是分量」这条不变量。
+inline constexpr bool IsValidCostComponent(CostComponent c) noexcept {
+  return static_cast<std::uint8_t>(c) < static_cast<std::uint8_t>(CostComponent::kCount);
+}
 
 }  // namespace rsi::kernel
 

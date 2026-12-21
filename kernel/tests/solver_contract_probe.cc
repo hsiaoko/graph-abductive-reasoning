@@ -106,6 +106,21 @@ class ProbeSolver final : public k::SolverBase {
     (void)api.Charge(k::CostComponent::kGraphOp, 1.0);
     (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
 
+    // --- LLM_reason 受控通道：经 Kernel 计费与缓存 -------------------------
+    k::GuidanceRequest request;
+    request.kind = k::GuidanceRequest::Kind::kProposeTemplate;
+    request.goal_condition = obs.goal_condition;
+    request.solver_prompt_fragment = "probe";
+    const k::GuidanceResponse guidance = api.RequestGuidance(request);
+    // LLM 提议的规则一律是 kProposed，由 Kernel 强制：
+    // 「An LLM assertion alone is not evidence.」
+    for (const k::Rule& rule : guidance.proposed_rules) {
+      (void)rule.template_id;
+    }
+    // fallback 非零时不能声称模型排序带来了收益（GARAgent jev_guide.md 已记录
+    // 该陷阱），所以这个标记必须对 Solver 可见。
+    (void)guidance.used_fallback;
+
     // --- 定稿：K2 由 Kernel 检查，K1 分数 Solver 永远看不到 --------------
     const k::FinalizeResult finalized = api.Finalize(solution);
     if (!finalized.contract_satisfied) {
@@ -115,25 +130,6 @@ class ProbeSolver final : public k::SolverBase {
     return solution;
   }
 };
-
-// GuidanceApi 是 mixin：Kernel 的实现类同时继承 SolverApi 与 GuidanceApi。
-// 这里验证 Solver 侧能以该形状调用 LLM 通道（经 Kernel 计费与缓存）。
-void ProbeGuidance(k::SolverApi& api, k::GuidanceApi& guidance) {
-  (void)api.state().round_index();
-
-  k::SolverBase::GuidanceRequest request;
-  request.kind = k::SolverBase::GuidanceRequest::Kind::kProposeTemplate;
-  request.solver_prompt_fragment = "probe";
-
-  const k::SolverBase::GuidanceResponse response =
-      guidance.RequestGuidance(request);
-  // LLM 提议的规则一律是 kProposed，由 Kernel 强制：
-  // 「An LLM assertion alone is not evidence.」
-  for (const k::Rule& rule : response.proposed_rules) {
-    (void)rule.template_id;
-  }
-  (void)response.used_fallback;
-}
 
 }  // namespace rsi::kernel_test
 

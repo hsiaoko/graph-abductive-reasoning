@@ -193,6 +193,52 @@ struct FinalizeResult {
 };
 
 // ---------------------------------------------------------------------------
+// LLM_reason 的受控通道
+// ---------------------------------------------------------------------------
+//
+// 为什么 LLM 调用要经 Kernel 而不是 Solver 直接发 HTTP：
+//   1. 计费：论文把 model calls 列为 B 的分量，绕过 Kernel 就绕过账本
+//   2. 缓存：key 必须含 solver_version 与 prompt_version，由 Kernel 统一构造
+//   3. 冷/热分离：演化期 fitness 统一走冷路径（architecture.md §6.1），
+//      这个开关必须在 Kernel 手里，否则 Solver 可以偷偷用热缓存刷分
+//   4. capability 隔离：Kernel 组装 prompt 上下文，能确保 golden 不进入
+//
+// 这是 A′ 方案里唯一跨语言的地方：Kernel（C++）经进程边界把请求交给
+// Python 侧的 LLM 客户端。请求与响应都是 POD，不含推理语义。
+struct GuidanceRequest {
+  // 论文 §5.1：LLM 读 schema + declared inventory，提议 consequence 匹配 g(x)
+  // 的模板。kind 决定请求哪一类：
+  //   kProposeTemplate —— metadata-guided proposal
+  //   kSchedule        —— goal / channel / candidate 三种调度（§5.2）
+  //   kSynthesize      —— 答案自然语言生成（§4）
+  enum class Kind : std::uint8_t { kProposeTemplate, kSchedule, kSynthesize };
+  Kind kind = Kind::kProposeTemplate;
+
+  SymbolId goal_condition = kInvalidSymbol;
+  // 上下文由 Kernel 按 kind 组装；Solver 只能附加自己的提示片段，
+  // 而这些片段会被完整记录进 provenance（Improver 的诊断输入）。
+  std::string solver_prompt_fragment;
+};
+
+struct GuidanceResponse {
+  bool ok = false;
+  // 结构化结果。对 kProposeTemplate 是 Rule 列表（reading 一律为 kProposed，
+  // 由 Kernel 强制——「An LLM assertion alone is not evidence」）；
+  // 对 kSchedule 是 γ = ⟨rules, relations, conditions⟩；
+  // 对 kSynthesize 是答案文本。
+  std::vector<Rule> proposed_rules;
+  std::vector<SymbolId> schedule_rules;
+  std::vector<SymbolId> schedule_relations;
+  std::vector<SymbolId> schedule_conditions;
+  std::string text;
+
+  // fallback 标记。论文 §5.2：guidance 用尽或禁用时退回 canonical order。
+  // Kernel 置位，Solver 不可改写——StateView::guidance_fallbacks 由此累计。
+  bool used_fallback = false;
+  std::string error;
+};
+
+// ---------------------------------------------------------------------------
 // SolverApi：Solver 调 Kernel
 // ---------------------------------------------------------------------------
 
@@ -251,6 +297,9 @@ class SolverApi {
   // 提交 (a, C, D)，Kernel 做 K2 输出契约检查。
   // 不返回 K1 分数——golden 贴近度只由 harness 侧计算，Solver 永远看不到。
   virtual FinalizeResult Finalize(const Solution& solution) = 0;
+
+  // --- LLM_reason 的受控通道（计费、缓存、冷热分离均在此处发生）-----------
+  virtual GuidanceResponse RequestGuidance(const GuidanceRequest& request) = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -293,67 +342,9 @@ class SolverBase {
   //   - 只能通过 SolverApi 与 Kernel 交互，不得自行判定任何候选是否成立
   //   - 必须终止：论文 §4 的终止性依赖 ledger 的严格预算进展，
   //     因此每轮循环都要 Charge；不 Charge 的循环会被 Kernel 的看门狗中断
-  //   - 不得访问文件系统或网络（LLM 调用经 Kernel 提供的受控通道，
-  //     以便计费与缓存；见下方 RequestGuidance）
+  //   - 不得访问文件系统或网络（LLM 调用经 SolverApi::RequestGuidance，
+  //     以便计费与缓存）
   virtual Solution Run(SolverApi& api, const Observation& observation) = 0;
-
-  // --- LLM_reason 的受控通道 ---------------------------------------------
-  //
-  // 为什么 LLM 调用要经 Kernel 而不是 Solver 直接发 HTTP：
-  //   1. 计费：论文把 model calls 列为 B 的分量，绕过 Kernel 就绕过账本
-  //   2. 缓存：key 必须含 solver_version 与 prompt_version，由 Kernel 统一构造
-  //   3. 冷/热分离：演化期 fitness 统一走冷路径（architecture.md §6.1），
-  //      这个开关必须在 Kernel 手里，否则 Solver 可以偷偷用热缓存刷分
-  //   4. capability 隔离：Kernel 组装 prompt 上下文，能确保 golden 不进入
-  //
-  // 这是 A′ 方案里唯一跨语言的地方：Kernel（C++）经进程边界把请求交给
-  // Python 侧的 LLM 客户端。请求与响应都是 POD/JSON，不含推理语义。
-  struct GuidanceRequest {
-    // 论文 §5.1：LLM 读 schema + declared inventory，提议 consequence 匹配 g(x)
-    // 的模板。kind 决定请求哪一类：
-    //   kProposeTemplate —— metadata-guided proposal
-    //   kSchedule        —— goal / channel / candidate 三种调度（§5.2）
-    //   kSynthesize      —— 答案自然语言生成（§4）
-    enum class Kind : std::uint8_t { kProposeTemplate, kSchedule, kSynthesize };
-    Kind kind = Kind::kProposeTemplate;
-
-    SymbolId goal_condition = kInvalidSymbol;
-    // 上下文由 Kernel 按 kind 组装；Solver 只能附加自己的提示片段，
-    // 而这些片段会被完整记录进 provenance（Improver 的诊断输入）。
-    std::string solver_prompt_fragment;
-  };
-
-  struct GuidanceResponse {
-    bool ok = false;
-    // 结构化结果。对 kProposeTemplate 是 Rule 列表（reading 一律为 kProposed，
-    // 由 Kernel 强制——「An LLM assertion alone is not evidence」）；
-    // 对 kSchedule 是 γ = ⟨rules, relations, conditions⟩；
-    // 对 kSynthesize 是答案文本。
-    std::vector<Rule> proposed_rules;
-    std::vector<SymbolId> schedule_rules;
-    std::vector<SymbolId> schedule_relations;
-    std::vector<SymbolId> schedule_conditions;
-    std::string text;
-
-    // fallback 标记。论文 §5.2：guidance 用尽或禁用时退回 canonical order。
-    // Kernel 置位，Solver 不可改写——StateView::guidance_fallbacks 由此累计。
-    bool used_fallback = false;
-    std::string error;
-  };
-
-  // 由 Kernel 注入到 SolverApi 的实现里；此处声明形状以固定 ABI。
-  // 实际调用点见 SolverApi 的扩展（下方 RequestGuidance）。
-};
-
-// 把 LLM 通道挂在 SolverApi 上而不是 SolverBase 上：
-// 调用方是 Solver，执行与计费方是 Kernel。
-// （C++ 无法在已定义的 SolverApi 里追加纯虚函数而不破坏 ABI，
-//  因此单独声明一个 mixin，Kernel 的实现类同时继承两者。）
-class GuidanceApi {
- public:
-  virtual ~GuidanceApi() = default;
-  virtual SolverBase::GuidanceResponse RequestGuidance(
-      const SolverBase::GuidanceRequest& request) = 0;
 };
 
 }  // namespace rsi::kernel
