@@ -444,6 +444,50 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 - **平庸对照**：必须打过 (i) 手写启发式、(ii) 同空间随机/网格搜索、(iii) 直接训一个分类器。否则「演化」没有存在理由
 - **不用 LLM-as-judge** 评策略质量——有客观 golden 与 Kernel 校验，用 judge 是自找 reward hacking
 
+### 14.1 Improver 的前置门槛（G1 / G2 / G3）
+
+**这三道门槛必须在写 Improver 之前通过。** 理由是 improver gain 是整个项目唯一的 RSI 主张，而它恰恰是文献里最缺干净证据的一层（§12）。在没有任何证据表明「Solver 空间里存在可爬的坡度」之前投入建 Improver，是把最大的赌注押在最没验证过的假设上。
+
+依赖顺序：`SyntheticGMarkLoader` → 第一个能跑的 Solver → **G1** → G2 与 G3 → 才建 Improver。
+
+#### G1 Solver 变体方差检验
+
+**做法**：手写 4–5 个刻意不同的 Solver 变体，差异维度取自 §3 里 Solver 拥有的可演化面。
+
+- 提议通道的优先级（local mining 优先 vs metadata-guided LLM 优先）
+- objection 的排序（按预期早暴露缺陷 vs 按成本升序）
+- 攻防预算切分（Q⁺ / Q⁻ 的比例）
+- beam 宽度与质量阈值的取值
+- 模板缓存的复用策略
+
+每个变体在合成图上跑 k ≥ 5 次，测 K1 的 `entity_coverage`。
+
+**判据**：变体间方差必须显著大于同变体的 run 间方差。设变体间方差为 `V_b`、run 间方差为 `V_w`，要求 **`V_b / V_w ≥ 3`**。低于此值说明差异被噪声淹没，选择压力无从建立。
+
+**若 `V_b ≈ 0`，不要直接放弃，先诊断是哪一种**，因为三者的处置完全不同：
+
+| 病因 | 怎么查 | 处置 |
+|---|---|---|
+| (a) 任务饱和，所有变体都接近上限 | 看 K1 的绝对值是否已接近 1 | 换更难的数据集或加大难度分布 |
+| (b) Solver 类表达力不足，变体差异没传导到行为 | 比对各变体的实际动作序列（账本 + 轨迹） | 扩大 Solver 的可演化面 |
+| (c) K1 不敏感，指标分辨不出差异 | 看 K1 分布是否退化（全 0 或全 1） | 换指标或换 population |
+
+不诊断就放弃会错过真正的原因。GARAgent 有过先例：`Random derived ≈ Det (+0.9%)` 曾被当作「策略无用」，但真实结论是**那一层**无用，而 search direction 那一层有 −88% 的空间。
+
+**成本**：不需要 LLM_author，不需要演化循环，不需要 archive。这是所有门槛里最便宜的。
+
+#### G2 随机变异对照（与 G1 同期跑，复用同一套 harness）
+
+Improver 的最简版本用「随机变异 + 保留最优」，**不调大模型**。
+
+**判据**：若随机搜索在相同预算下能拿到 LLM 驱动 Improver 的大部分增益，则「LLM 驱动的 Improver」没有存在理由，项目退化为超参搜索。
+
+这是 §14「平庸对照」第 (ii) 条的具体化，也是 RSI 论文最常见的拒稿理由，必须早做而不是留到审稿阶段。
+
+#### G3 负对照
+
+一个已知无效的 Solver（例如禁用全部提议通道）走完整选择流程，**必须被判为不改进**。若被判为改进，说明检验流程本身失效，G1 与 G2 的结论全部作废。
+
 ---
 
 ## 15. 决策记录
@@ -467,6 +511,8 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 12-21 | golden 实体槽改为变长位置，删除固定三值枚举 | 实测 3-hop 案用 `node_2`/`node_3`，槽数 4；固定枚举装不下。见 §15.2 ② |
 | 12-21 | K2 增第五条：答案文本覆盖率，阈值 1.0 | 前四条只约束已注册 claim，注册零条即空转通过，`text` 可写任何内容。用户提「用大模型判语义」时暴露此洞 |
 | 12-21 | **LLM judge 只报告、不进 fitness、对 Improver 不可见** | judge 输入由可演化的 Solver 生成，放进 fitness 等于让演化面控制评判者。作为审计 proxy 的元指标保留。见 §5 |
+| 12-21 | FinReflectKG loader 按 **provenance join**，不按实体名匹配 | 名字匹配上限仅 67.1%，且子串匹配会产生语义反转（`Accrued Balance` → `non-accrued balance`）；provenance join 全量验证 **814/826 = 98.5%**。见 §15.2 ④ |
+| 12-21 | 建 Improver 前必须过 **G1/G2/G3** 三道门槛 | improver gain 是本项目唯一的 RSI 主张，却是文献里最缺干净证据的一层；且 GARAgent 自己的 learned policy 实测是 cost > benefit。见 §14.1 |
 
 ### 15.1 已撤回的判断（保留以免重犯）
 
@@ -567,6 +613,66 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
   cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCUDA_ARCHITECTURES=86 \
         -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_CUDA_HOST_COMPILER=g++-13 -DTEST=OFF
   ```
+
+**④ FinReflectKG 的 loader 必须按 provenance join，不能按实体名匹配。**
+
+数据实况（全部实测）。原始 KG 在 `/ssd_data/zhuxk/graphs/KG/FinReflectKG/`，是 HuggingFace 风格仓库，`data/` 下 **103 个 parquet 分片、约 1.6 GB、17.51M 三元组**（743 家 S&P 500 公司、2014–2024、CC-BY-NC-4.0）。parquet 有 **17 列**：`triplet_id, entity, entity_type, relationship, target, target_type, start_date, end_date, extraction_type, ticker, year, source_file, page_id, chunk_id, chunk_text, triplet_length, chunk_text_length, has_context`。
+
+**`GARAgent/tools/prepare_finreflectkg.py` 只读了 3 列**（`entity`/`relationship`/`target`），丢掉 14 列，其中被丢掉的正是论文需要的全部：
+
+| 被丢弃的列 | 论文里对应什么 |
+|---|---|
+| `entity_type` / `target_type` | 顶点标签 L。19 种 QA pattern 全部带类型标注（`PERSON -> Has_Stake_In -> ORG -> ...`），没有类型就无法做模式匹配 |
+| `start_date` / `end_date` | 版本化图 `G≤t₀` 的时间界 |
+| `source_file` / `page_id` / `chunk_id` | 证书要求的 provenance，以及 `GoldenPath.provenance` |
+| `ticker` / `year` | 论文 Exp-5 要求的 inter-year 与 cross-company 划分 |
+
+所以 loader **必须直接读 parquet**，不能复用现成 CSR。`/ssd_data/zhuxk/graphs/KG/finreflectkg/immutable_csr/` 那份虽然带顶点标签（`label/0.bin`，4 字节/顶点）与边关系（`edge_attr/relationship.bin`，4 字节/边），但没有日期、provenance、ticker、year，且 `graphs/0.bin` 是 8.08 字节/边（非整倍数，格式未文档化），逆向它不如直接读 parquet。
+
+**按实体名匹配不可行**，实测 555 案的 808 个不同实体名对全量图（2,477,375 个实体）：
+
+| 归一化规则 | 命中 |
+|---|---|
+| 原样小写 | 486 / 808 = 60.4% |
+| 再加去标点 | +10 |
+| 合计 | **496 / 808 = 61.4%** |
+
+按槽位拆开，问题全在 `end`（被解释的目标）。401 个不同 `end` 名：精确小写命中 155（38.7%）、单复数变体可修 114（28.4%）、唯一子串匹配 4、歧义子串匹配 12（候选数中位 **71**、最多 **596**）、**图中完全不存在 116（28.9%）**。加单复数归一后上限 269/401 = **67.1%**。
+
+而那 4 个「唯一子串匹配」是**有害的**，不是可用的：
+
+```
+'Accrued Balance'      → 'non-accrued balance'
+'Estimated Fair Value' → 'non-estimated fair value'
+```
+
+子串匹配把 golden 目标绑到**语义相反**的实体上，且不报错。这是会静默污染整个评测的那类错误，比匹配失败更危险。
+
+完全不存在的 116 个，样本是 `$1.25 Billion Revenue`、`0.4%`、`91+ Still Accruing`、`2017 Net Paid Claims`。**这些是给人看的量，不是图实体。** 说明 QA 数据集的 `entities` 字段是展示名，与图里的实体名从来不是同一套东西。
+
+**正解是按 provenance join。** `path_data.hop_N_rel` 带 `source_file` / `page_id` / `chunk_id`，parquet 正好有这三列。实测 question 1（pattern `PERSON -> Has_Stake_In -> ORG -> Discloses -> FIN_METRIC`）：
+
+```
+hop_1 (CSCO_10k_2022.pdf, page_111, chunk_1) → 4 条三元组，其中
+    'charles h. robbins' (PERSON) --has_stake_in--> 'csco' (ORG)      ← 第一跳
+hop_2 (CSCO_10k_2024.pdf, page_76, chunk_4) → 7 条三元组，其中
+    'csco' (ORG) --discloses--> 'apjc revenue' (FIN_METRIC)           ← 第二跳
+```
+
+两跳都精确复原，且拿到的就是图里的真实实体名。555 案共引用 **826 个不同 provenance key**。
+
+**全量验证结果**：扫描全部 103 个 parquet 分片后，826 个 key 中 **814 个找到对应三元组（98.5%）**，缺失 12 个（1.5%）。缺失样本形如 `('DUK_10k_2022.pdf', 'page_221', 'chunk_6')`、`('CMCSA_10k_2022.pdf', 'page_90', 'chunk_4')`、`('MET_10k_2024.pdf', 'page_169', 'chunk_2')`。
+
+这 12 个缺失意味着对应案例的某一跳无法复原，按上面第 3 条后果处理：**显式排除并计数，不用模糊匹配兜底**。1.5% 的排除率可接受，但排除清单必须落盘，因为「哪些案被排除」会直接影响所有分数的口径。
+
+消歧规则（同一 chunk 有多条三元组时）：按该跳 pattern 的关系名（小写化）过滤，再按链连续性（上一跳的 target 必须是下一跳的 source）过滤，最后用 QA 的展示名做校验。question 1 上，`has_stake_in` 有 2 个候选（`charles h. robbins` / `r. scott herr`），由 `entities.start` 唯一确定；`discloses` 有 4 个候选（`america revenue` / `emea revenue` / `apjc revenue` / `total revenue`），由 `entities.end` 小写后唯一确定。
+
+对 loader 设计的三条后果：
+
+1. `GoldenPath.nodes` / `entities` 的 VertexId 来自 provenance join 的结果，**不来自** QA 的 `entities` 字符串。后者只用作消歧与校验。
+2. `GoldenEntity.name` 应存**图里的真实名**（`apjc revenue`），QA 展示名（`APJC Revenue`）另存一栏供报告，两者不能混。
+3. join 不上的案必须**显式排除并计数**，不能用模糊匹配兜底。模糊匹配会产生上面那种语义反转的静默错误。
+
 
 ### 15.3 纯 A（全 C++）被否决的七条理由
 

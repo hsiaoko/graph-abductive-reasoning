@@ -198,13 +198,19 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - ~~MatrixGraph 构建~~ → `lib/libmatrixgraph_core.a`（96 MB，28 个 target，0 error）。`GARDeduce::Run` 与 `SetGraph` 符号已定义，6 个 kernel launcher 的定义与引用一一配对，可链接
 - ~~frozen 参数暂定值~~ → `params.h`
 
-下一批按依赖顺序：
+下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
-1. **`MatchQuery` 的 CPU 后端**。图存储已就绪，接着写 rooted 匹配（同态、按根分桶）、θ 部分绑定后过滤、`exhaustive` 判定，以及论文的四种谓词求值。这是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础。
-2. **`SyntheticGMarkLoader`**。演化期主战场，且是唯一能提供 `A⁻` 的来源。
-3. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
-4. **`MatchQuery` 的 GPU 后端**，委托 `GARDeduce::Run`（head 传 -1）。`kernel/CMakeLists.txt` 推迟到这一步，因为 CPU 后端不依赖 MatrixGraph，而 pin 脚本用裸 g++ 就能编译当前全部内容。提前引入 CMake 属于为尚不存在的需求付成本。
-5. **`LoaderRegistry` 与 `FinReflectKgLoader`**。后者只在最终验收用（architecture.md §9.1）。
+1. **`MatchQuery` 的 CPU 后端**。图存储已就绪，接着写 rooted 匹配（同态、按根分桶）、θ 部分绑定后过滤、`exhaustive` 判定，以及论文的四种谓词求值。这是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础，**它阻塞后面所有步骤**。
+2. **Kernel 的证书组装与裁决状态机**。三态（locally checked / refuted / unresolved / certified）、DAG 无环与 target-linkage 检查、依赖失效传播。K2 依赖它。
+3. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
+4. **最笨的 Solver v0**。手写，只为打通端到端。它是 G1 的基线变体。
+5. **G1 / G2 / G3 三道门槛**（architecture.md §14.1）。G1 的判据是 `entity_coverage` 的变体间方差，只需要 golden，**不需要负控制**。
+6. **`SyntheticGMarkLoader`**。排在 G1 之后，因为它提供的是 `A⁻`（让 `d_ctrl` 可算、内部质量度量有梯度），而 G1 用不到。**但它是演化期的主战场，Improver 开工前必须有。**
+7. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
+8. **才建 Improver。** 门槛未过时不建。
+9. **`MatchQuery` 的 GPU 后端**，委托 `GARDeduce::Run`（head 传 -1）。`kernel/CMakeLists.txt` 推迟到这一步，因为 CPU 后端不依赖 MatrixGraph，而 pin 脚本用裸 g++ 就能编译当前全部内容。
+
+**顺序上更正一条旧判断**：此前写「`FinReflectKgLoader` 可以晚一点，它只在最终验收用」。**错了。** 它现在是 golden 的主要来源，而 G1 需要 golden，所以它必须排在 G1 之前。旧判断的依据是「演化期主战场是合成图」，那条仍然成立，但合成图提供的是**负控制**，不是 golden。两者角色不同，我当时混为一谈了。
 
 图存储层的两个设计决定值得记：
 
