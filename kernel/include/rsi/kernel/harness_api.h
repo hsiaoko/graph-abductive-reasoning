@@ -40,6 +40,22 @@ struct Budget {
   double min_charge_epsilon = 1.0;
 };
 
+// golden 答案的实体槽位。来自数据集标注，FinReflectKG-MultiHopQA 的
+// `entities` 字段就是这三槽。
+//
+// 实测 555 案：start 与 end 全部非空，intermediate 只有 290 案非空。
+// 因此匹配时必须按案计算有效槽数，**不能用固定分母 3**，
+// 否则缺 intermediate 的案会被系统性扣分。
+enum class GoldenSlot : std::uint8_t { kStart, kIntermediate, kEnd };
+
+inline constexpr std::size_t kGoldenSlotCount = 3;
+
+struct GoldenEntity {
+  GoldenSlot slot = GoldenSlot::kEnd;
+  std::string name;   // 原始名，用于报告与人工核对
+  VertexId vertex = kInvalidVertex;  // loader 映射后的稠密 id
+};
+
 // golden 参考路径。来自数据集标注（FinReflectKG 的 path_data），
 // 或合成图的 planted reference chain。
 //
@@ -49,6 +65,9 @@ struct Budget {
 struct GoldenPath {
   std::vector<VertexId> nodes;
   std::vector<SymbolId> relations;
+  // 标注的答案实体，按槽位。可与 nodes 部分重叠但不必然相同：
+  // nodes 是图里的路径顶点，entities 是答案要命中的对象。
+  std::vector<GoldenEntity> entities;
   // provenance：source_file / page_id / chunk_id。
   // 论文要求对 agent 隐藏 path 与 source chunks。
   std::vector<std::string> provenance;
@@ -122,6 +141,10 @@ struct Instance {
 // Q 恒为 unknown（FinReflectKG 就是这种情况），此时目标退化为纯 coverage + 成本。
 // 这是**实例相关的合法退化**，必须显式声明，不能让实现里悄悄 fallback。
 struct ObjectiveSpec {
+  // === 第一部分：内部选择目标（论文 §7.2 的 Obj）=========================
+  //
+  // 这是 Solver 在一次推理内部挑 incumbent 答案用的，
+  // Obj(C,O) = (1 − cov, 1 − Q_vis) 字典序最小化。
   bool use_coverage = true;
   bool use_quality = true;  // 数据集无 controls 时应设为 false 并记录理由
   bool use_cost = true;
@@ -130,12 +153,23 @@ struct ObjectiveSpec {
   // cost 作为同分时的次级键，不进主序——否则会用成本换正确性。
   double cost_weight_when_tied = 0.0;
 
-  // K1 的组成（仅对带 golden path 的数据集有效）。
+  // === 第二部分：外部 fitness（K1，演化循环用来挑 Solver）================
+  //
+  // 与第一部分是不同层的东西：第一部分在一次推理内部选答案，
+  // 第二部分在推理之间选 Solver。混用会让「Solver 内部换了个更好的答案」
+  // 与「这个 Solver 整体更好」两件事在数据上不可区分。
+  //
+  // K1 的字典序固定为 entity_coverage → path_f1 → cost，不提供开关。
+  // 固定而不是可配的理由：这三项的优先级来自实测（见 K1Components 注释里的
+  // 三个相关系数），若让它可配，Improver 就能通过改优先级来改变外部 fitness，
+  // 那是 R3 明确禁止的。
   bool use_reference_path_f1 = true;
   // 论文：「An independent graph checker also accepts valid, target-linked
   // alternatives.」在我们的架构里这等价于 K2 通过 + target-linked，
   // 因此不需要单独实现一个 alternative 判定器。
   bool accept_valid_alternatives = true;
+  // narrative_token_f1 恒为「只报告不进 fitness」，因此这里没有对应开关。
+  // 加一个开关就等于允许某个实例把长度支配的指标设成主指标。
 };
 
 // Instance 与 ObjectiveSpec 的边界守卫。
@@ -179,8 +213,27 @@ bool ValidateInstance(const Instance& instance, const ObjectiveSpec& objective,
 // 论文在该 workload 上报的本来就是 reference-path F1 / valid-alternative
 // acceptance / certified target coverage 三项结构量。
 struct K1Components {
-  // 参考路径 F1：把系统产出的认证链投影成 (node, relation) 序列，
-  // 与 golden_path 做集合级 P/R/F1。结构比对，不涉及文本。
+  // --- 主指标：结构比对，全部从 certified_chains 派生，不经 answer.text ---
+  //
+  // 为什么必须从 C 派生而不是比对自由文本。实测（n=555，现有 GraphRAG
+  // hybrid 检索基线，用其自带的 evaluation/metrics.py）：
+  //   corr(答案长度, 叙述 token F1)      = +0.818
+  //   corr(纯长度所能达到的 F1 上界, F1) = +0.908
+  //   实际 F1 / 该上界                   = 0.272
+  // 即叙述 token F1 主要在测答案有多长。在演化循环里这意味着 Improver
+  // 提升 fitness 最便宜的路径是让 Synthesis 写得更长，而不是推理得更对。
+  // 从 C 派生的比对与文本长度无关，构造性地免疫这一条，
+  // 且天然满足 K2 的 Claims(a) ⊆ Facts(C)。
+  //
+  // 派生路径：Chain::retained_motifs[*].theta 给出路径顶点的 VertexId，
+  // Chain::target_anchor 给出终点。与 golden_path.entities 的 vertex 比对。
+  double entity_coverage = 0.0;  // 命中槽数 / 该案有效槽数
+  std::size_t entity_slots_total = 0;
+  std::size_t entity_slots_matched = 0;
+  bool slot_matched[kGoldenSlotCount] = {false, false, false};
+
+  // 参考路径 F1：把认证链投影成 (node, relation) 序列，
+  // 与 golden_path 做集合级 P/R/F1。同样是结构比对，不涉及文本。
   double path_precision = 0.0;
   double path_recall = 0.0;
   double path_f1 = 0.0;
@@ -196,6 +249,22 @@ struct K1Components {
   double certified_target_coverage = 0.0;
   std::size_t anchors_total = 0;
   std::size_t anchors_certified = 0;
+
+  // --- 次指标：只报告，不进 fitness ---
+  //
+  // 叙述 token F1，用与 GraphRAG `src/graphrag/evaluation/metrics.py` 完全
+  // 相同的归一化（小写、去标点、去 a/an/the、合并空格）与相同的 token 级
+  // Counter 交集，目的是与既有基线可比（该基线 555 案 mean = 0.1942、
+  // median = 0.2258、max = 0.5714、171 案为 0）。
+  // 不进 fitness 的理由就是上面那三个相关系数。
+  double narrative_token_f1 = 0.0;
+
+  // 叙述 EM 刻意不实现：实测 0/555。恒为 0 的量不提供任何选择信号，
+  // 留着只会让人误以为它是一项有效指标。
+  //
+  // 实体 token F1 同样不实现：对 2.8 token 的短 gold 与 32 token 的答案算
+  // token F1，precision 被压到 mean 0.044，实测无区分度。
+  // 短 gold 的正确用法是 containment（即上面的 entity_coverage），不是 F1。
 };
 
 // ---------------------------------------------------------------------------

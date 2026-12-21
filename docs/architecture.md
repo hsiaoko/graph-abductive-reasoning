@@ -86,12 +86,21 @@ R4 防的是一个溯因特有的退化方向：若 fitness 含「发现更多�
 
 | | 检查内容 | 性质 |
 |---|---|---|
-| **K1** | answer 与 golden 的贴近度（含 reference-path F1，**必须接受 valid target-linked alternatives**） | 分数（外部 fitness） |
+| **K1 主指标** | **从 `certified_chains` 派生**的结构比对，字典序 `entity_coverage` → `path_f1` → cost。必须接受 valid target-linked alternatives | 分数（外部 fitness） |
+| **K1 附带** | `narrative_token_f1`，用与 `GraphRAG/src/graphrag/evaluation/metrics.py` 相同的归一化与算法 | **只报告，不进 fitness** |
 | **K2** | `Claims(a) ⊆ Facts(C)`；C 中每条链的证书能被 independent replay checker 重放；D 结构完整；读法未被升级（statistical / model-relative 不得变成 entailment / causation） | **门槛，pass/fail，不进分数** |
+
+**K1 为什么从 C 派生而不是比对 `answer.text`**：这是实测出来的，不是设计偏好。详见 §15.2 ②。核心数字是在 555 案既有基线上 `corr(答案长度, 叙述 token F1) = +0.818`，且实际 F1 只有「纯长度所能达到的上界」的 27.2%。直接比对自由文本会让演化压力走向「把答案写长」。改从 `Chain::retained_motifs[*].theta` 与 `Chain::target_anchor` 派生后，长度依赖被构造性消掉，且天然满足 K2。
+
+`entity_coverage` 的分母必须按案计算有效槽数：实测 start 与 end 全 555 案非空，**intermediate 只有 290 案非空**，固定分母 3 会系统性扣分。
+
+K1 的字典序**不提供开关**。若可配，Improver 就能通过改优先级来改变外部 fitness，那是 R3 禁止的。
 
 **为什么 K2 必需**：只有 K1 时，演化必然找到捷径——跳过整个 propose–challenge–certify 流程，让 LLM_reason 直接根据 question 猜答案。在 555 案金融 QA 上靠常识蒙对一部分是完全可能的，而 K1 会**奖励**它。
 
 K2 的四条来自论文 Synthesis 的答案一致性检查，且论文明说这些条件 `constrain natural-language generation by the same output contract used by the independent replay checker`。
+
+**K1 与 K2 的配合还有一层作用**：正因为 K2 要求每条断言都有证书支撑，`narrative_token_f1` 这个被长度支配的指标才**可以安全地报告**——一个靠堆砌 gold 措辞抬高 F1 的 Solver 会因为断言无证书而卡在 K2。反过来说，如果没有 K2，答案相似度根本不能当 fitness 用。
 
 ### 5.1 Σ_tr = ∅ 下 Kernel 能保证什么
 
@@ -429,6 +438,8 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 | 「unknown / incomparable 候选会让演化停滞」 | 混淆了两层选择：内部 `Q_vis`（会 unknown，`Pending` 是正常状态）与外部 archive 选择（用 K1，**永远可算**）。演化循环是「招生」，只看统考分 |
 | 「α / β / τ_Q / b_m 必须全部冻结」 | 它们是**内部**参数，属可演化范围。冻结的应是外部 fitness 与 golden 可见性 |
 | 「合成图的作用是提供 ground truth」 | golden 已提供真值；合成图的真实作用是**提供内部度量的可计算性**（plant controls → `d_ctrl` 可算 → 内部有稠密梯度） |
+| 「K1 = reference-path F1，因为文本相似度既不稳定也不可解释」 | 结论方向对，**理由是猜测**。实测后形态改了：主指标是从认证链派生的 `entity_coverage`，reference-path F1 降为字典序第二位，叙述 token F1 保留但只报告。真正的依据是 `corr(答案长度, 叙述 F1) = +0.818`，见 §15.2 ② |
+| 「MatrixGraph 只有纯拓扑子图同构，不含谓词与截断语义」 | 只 grep 了 `*subiso*` 就下结论，漏掉 GAR 子系统。`GARDeduce` 已覆盖三种谓词、同态匹配与 cap 截断语义，见 `kernel-api.md` §7 |
 
 ### 15.2 已解决的原未决项（2026-12-21 核实）
 
@@ -449,11 +460,38 @@ data/       synthetic(gMark 生成器 + planted GARs + controls) · finreflectkg
 
 附带结论：**该 benchmark 的多样性在路径形状，不在目标。** 因此 test split 应**按 pattern 整体留出**（held-out 的是从未见过的路径形状），比按案随机切更强，且正好对上论文 Exp-5 的 `we hold out logical patterns, relation types, derivation depths`。天然分层还有 `hop_count`（2:290 / 3:265）与 `document_relationship`（intra 270 / inter_same 231 / inter_cross **54**，末层很小，注意统计功效）。
 
-**② K1「贴近 golden」的具体度量 → reference-path F1，不用文本相似度。**
+**② K1「贴近 golden」的具体度量 → 从认证链派生的结构比对为主，叙述 F1 只报告不进 fitness。**
 
-原始数据的 `answer` 字段是整段自由文本（含数字、chunk 引用、多句论证），文本相似度既不稳定也不可解释，而 LLM judge 被 §14 禁止。但数据带 `path_data`（`start_node` / `hop_1_rel` 含 `source_file`、`page_id`、`chunk_id`、`chunk_text`），即论文说的 reference path；论文在该 workload 上报的本来就是 `reference-path F1, valid-alternative acceptance, and certified target coverage` 三项**结构量**。
+初稿结论是「用 reference-path F1，不用文本相似度」，理由是「文本相似度既不稳定也不可解释」。**那条理由是猜测，没有数据。** 2026-12-21 在既有评测输出上实测后，方向对但依据与形态都要改。
 
-其中 `valid-alternative acceptance` **不需要单独实现**：它等价于 K2 通过 + target-linked。论文 `An independent graph checker also accepts valid, target-linked alternatives` 说的就是这件事。
+先找到既有实现。`GraphRAG/src/graphrag/evaluation/metrics.py` 是 SQuAD 风格的 EM + token F1（归一化为小写、去标点、去 a/an/the、合并空格），`scripts/run_agq.py:142` 确认 `gold_answer` 取的就是数据集里那段长叙述 `answer` 字段。另有 `scripts/evaluate_covered.py` 的 `evaluate_answer`，但它自己注明是粗略启发式（「后续可以替换为 LLM 评估或语义相似度」），不是正式指标。
+
+在 `outputs/eval_hybrid_all_1024.json`（555 案全量预测，现有 hybrid 检索基线）上实测：
+
+| 候选指标 | mean | 与答案长度相关 | 判定 |
+|---|---|---|---|
+| 叙述 token F1 | 0.1942 | **+0.818** | 只报告，不进 fitness |
+| 叙述 EM | **0.0**（0/555） | — | 不实现 |
+| 实体 token F1（对 2.8 token 短 gold） | 0.044 | +0.325 | 不实现，precision 被压死 |
+| **实体覆盖率**（containment） | 0.380 | +0.592 | **主指标** |
+
+叙述 F1 的补充测量：`corr(纯长度所能达到的 F1 上界, 实际 F1) = +0.908`，实际值只有该上界的 **27.2%**；median 0.2258、max 0.5714、171/555 案为 0；gold 平均 75 token（median 74，max 141），预测平均 32 token。max 0.5714 与「32 token 全落在 75 token gold 里」的理论上限 0.598 几乎重合，说明**观测到的最高分基本就是长度比的天花板，不是推理质量的体现**。
+
+结论：叙述 token F1 主要在测答案有多长。在演化循环里这意味着 Improver 提升 fitness 最便宜的路径是让 Synthesis 写得更长，而 +0.818 说明这条路有效。
+
+实体覆盖率的 +0.592 仍是长度 artifact（自由文本越长越容易包含实体串）。真正的解法不是换一个相似度函数，而是**不要拿自由文本比自由文本**：`Solution` 已有 `certified_chains`，`Chain` 带 `retained_motifs`，motif 带 `theta` 绑定（VertexId），所以答案的实体与路径可**完全从 C 派生**，不经 `answer.text`。这样长度依赖被构造性消掉，且天然满足 K2 的 `Claims(a) ⊆ Facts(C)`。
+
+落定的 K1 形态：
+
+- **主指标（进 fitness，字典序）**：`entity_coverage` → `path_f1` → cost。全部从 C 派生。
+- **次指标（只报告）**：`narrative_token_f1`，用与 `metrics.py` 完全相同的归一化与算法，目的是与既有基线的 0.1942 可比。
+- **不实现**：叙述 EM（0/555）、实体 token F1（0.044）。
+- `entity_coverage` 的分母必须按案计算有效槽数。实测 555 案中 start 与 end 全部非空，**intermediate 只有 290 案非空**，用固定分母 3 会系统性扣分。
+- K1 的字典序**不提供开关**。若可配，Improver 就能通过改优先级来改变外部 fitness，那是 R3 禁止的。
+
+`valid-alternative acceptance` 仍不需要单独实现：它等价于 K2 通过 + target-linked。论文 `An independent graph checker also accepts valid, target-linked alternatives` 说的就是这件事。
+
+顺带修掉一处结构混淆：`ObjectiveSpec` 此前把论文的内部选择目标 `(1−cov, 1−Q_vis)` 与外部 fitness K1 混在同一结构里且无标注。两者是不同层的东西（前者在一次推理内部选答案，后者在推理之间选 Solver），已在结构里分段并注明。
 
 **③ 技术栈与语言 → A′。**
 
