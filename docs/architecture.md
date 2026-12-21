@@ -383,6 +383,10 @@ Gate D  分级评测 S1 → S2 → S3
 
 **人手写的只有 Kernel 与初始 Improver。Solver 一行都不手写。推理时不写代码**——CLI 跑一个实例只做推理，产出 `(a, C, D)`；写代码只发生在演化轮之间。
 
+**上表「Solver 一行都不手写」约束的是演化谱系里的个体，不含测试夹具。** 端到端打通阶段需要一个手写的参照 Solver（`kernel-api.md` §6 第 3 步），理由是可诊断性：如果唯一的 Solver 是 LLM 生成的，端到端失败时无法判断是 Kernel 错还是 Solver 错。它不进 archive、不参与演化、不当作第 0 代。第 0 代仍由 LLM_author 借助 Improver 产出。
+
+**截至 2026-12-21，Improver 与 Solver 都还不存在**（`improver/` 与 `solver/` 目录均未创建），全部已写代码属 Kernel，即上表第一行「人手写、审计后冻结」那一格。这是设计如此：Kernel 是信任根，按 R1 它不能由演化产出。
+
 ### 11.1 人工改 Kernel 的三条纪律
 
 Kernel「冻结」指**演化空间改不了它**，不是人不能改。需要新 objection 类型、新裁决语义、新证书结构时，走的就是「人改 Kernel → 升版本 → 重新审计」这条设计好的路径。

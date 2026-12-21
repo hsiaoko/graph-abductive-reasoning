@@ -211,7 +211,20 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 1. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
 2. **`SolverApi` 的 Kernel 侧实现**：把 `Ground` / `Check` / `Certify` / `Assemble` / `Charge` / `Finalize` / `RequestGuidance` 接到已有的 `Graph`、`CpuMatchQuery`、`CertificateStore` 上，并实现账本与 K1/K2。
-3. **最笨的 Solver v0**。手写，只为打通端到端。它是 G1 的基线变体。
+3. **最笨的 Solver v0（手写）**。
+   ⚠ 这一条与 `architecture.md` §11「Solver 初始版由 LLM_author 借助 Improver 产出」看似冲突，实际是两个不同的东西，必须分清：
+
+   | | 手写 v0 | 演化第 0 代 |
+   |---|---|---|
+   | 谁写 | 人 | LLM_author 借助 Improver |
+   | 身份 | **测试夹具 / 参照实现** | 演化谱系的起点 |
+   | 用途 | 验证 Kernel 端到端可用；充当 G1 的基线变体 | 被 Improver 迭代改进 |
+   | 进 archive | 否 | 是 |
+   | 何时存在 | 第 3 步，Improver 之前 | 第 7 步之后 |
+
+   为什么必须有一个手写 v0：**如果唯一的 Solver 是 LLM 生成的，端到端失败时无法判断是 Kernel 错还是 Solver 错。** 需要一个已知正确的参照把两边分开。这也是 G1 的基线变体来源之一。
+
+   它不进 archive、不参与演化，因此不违反「Solver 一行都不手写」那条原则的精神。那条原则约束的是**演化谱系里的个体**，不是测试夹具。
 4. **G1 / G2 / G3 三道门槛**（architecture.md §14.1）。G1 的判据是 `entity_coverage` 的变体间方差，只需要 golden，**不需要负控制**。
 5. **`SyntheticGMarkLoader`**。排在 G1 之后，因为它提供的是 `A⁻`（让 `d_ctrl` 可算、内部质量度量有梯度），而 G1 用不到。**但它是演化期的主战场，Improver 开工前必须有。**
 6. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
