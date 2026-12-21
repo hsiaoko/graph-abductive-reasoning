@@ -153,7 +153,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 | # | 检查 | 当前结果 |
 |---|---|---|
-| 1 | 七个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
+| 1 | 八个头文件各自自包含（`-fsyntax-only -Wall -Wextra`） | GREEN |
 | 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
 | 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
 | 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
@@ -161,8 +161,9 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 6 | `ValidateInstance` 行为测试 | GREEN（15 条断言） |
 | 7 | `Graph` / `SymbolTable` 行为测试 | GREEN（43 条断言） |
 | 8 | `ClaimTextCoverage` 行为测试 | GREEN（16 条断言） |
+| 9 | `CpuMatchQuery` 行为测试 | GREEN（36 条断言） |
 
-合计 74 条断言。
+合计 116 条断言。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -173,13 +174,15 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `ValidateInstance` 开头注入 `return true` | 第 6 项 RED，**12 条断言 FAIL**，退出码 **1** |
 | `GetAttribute` 改成缺失时 `*out = 0.0; return true` | 第 7 项 RED，**3 条断言 FAIL**，退出码 **1** |
 | `ClaimTextCoverage` 改成区间长度求和而非并集 | 第 8 项 RED，重叠区间用例得到 **1.5000** 对期望 1.0000，退出码 **1** |
+| `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-三条值得记的细节：
+四条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
+4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
 
 脚本里「编译 + 运行 + 数断言」的逻辑已抽成 `run_unit_test` 函数，新增单元测试只需一行调用。测试的契约是：`main` 用退出码表示成败，逐条断言以 `^  ok` / `^  FAIL` 前缀输出。
 
@@ -197,20 +200,76 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 - ~~图存储层~~ → `kernel/src/graph.cc` + `graph.h`，`G = (V,E,L,FA)` 的 CPU 实现，列式属性，双向 CSR，43 条断言，pin 第 7 项
 - ~~MatrixGraph 构建~~ → `lib/libmatrixgraph_core.a`（96 MB，28 个 target，0 error）。`GARDeduce::Run` 与 `SetGraph` 符号已定义，6 个 kernel launcher 的定义与引用一一配对，可链接
 - ~~frozen 参数暂定值~~ → `params.h`
+- ~~`MatchQuery` 的 CPU 后端~~ → `kernel/src/match_query_cpu.cc` + `match_query_cpu.h`，rooted 同态枚举、θ 部分绑定、四种谓词求值、预算截断、三值原子语义，36 条断言，pin 第 9 项。详见 §8
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
-1. **`MatchQuery` 的 CPU 后端**。图存储已就绪，接着写 rooted 匹配（同态、按根分桶）、θ 部分绑定后过滤、`exhaustive` 判定，以及论文的四种谓词求值。这是 `a_obs`、`d_ctrl` 与 `Ground` 的共同基础，**它阻塞后面所有步骤**。
-2. **Kernel 的证书组装与裁决状态机**。三态（locally checked / refuted / unresolved / certified）、DAG 无环与 target-linkage 检查、依赖失效传播。K2 依赖它。
-3. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
-4. **最笨的 Solver v0**。手写，只为打通端到端。它是 G1 的基线变体。
-5. **G1 / G2 / G3 三道门槛**（architecture.md §14.1）。G1 的判据是 `entity_coverage` 的变体间方差，只需要 golden，**不需要负控制**。
-6. **`SyntheticGMarkLoader`**。排在 G1 之后，因为它提供的是 `A⁻`（让 `d_ctrl` 可算、内部质量度量有梯度），而 G1 用不到。**但它是演化期的主战场，Improver 开工前必须有。**
-7. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
-8. **才建 Improver。** 门槛未过时不建。
-9. **`MatchQuery` 的 GPU 后端**，委托 `GARDeduce::Run`（head 传 -1）。`kernel/CMakeLists.txt` 推迟到这一步，因为 CPU 后端不依赖 MatrixGraph，而 pin 脚本用裸 g++ 就能编译当前全部内容。
+1. **Kernel 的证书组装与裁决状态机**。三态（locally checked / refuted / unresolved / certified）、DAG 无环与 target-linkage 检查、依赖失效传播。K2 依赖它。
+2. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
+3. **最笨的 Solver v0**。手写，只为打通端到端。它是 G1 的基线变体。
+4. **G1 / G2 / G3 三道门槛**（architecture.md §14.1）。G1 的判据是 `entity_coverage` 的变体间方差，只需要 golden，**不需要负控制**。
+5. **`SyntheticGMarkLoader`**。排在 G1 之后，因为它提供的是 `A⁻`（让 `d_ctrl` 可算、内部质量度量有梯度），而 G1 用不到。**但它是演化期的主战场，Improver 开工前必须有。**
+6. **生产版 `a_obs` / `d_ctrl`**（`solver/metrics_impl`），含 unknown 路径的测试覆盖。探针里的 `ObservationAlignment` 是契约证明，不是生产实现。
+7. **才建 Improver。** 门槛未过时不建。
+8. **`MatchQuery` 的 GPU 后端**，委托 `GARDeduce::Run`（head 传 -1）。`kernel/CMakeLists.txt` 推迟到这一步，因为 CPU 后端不依赖 MatrixGraph，而 pin 脚本用裸 g++ 就能编译当前全部内容。
 
 **顺序上更正一条旧判断**：此前写「`FinReflectKgLoader` 可以晚一点，它只在最终验收用」。**错了。** 它现在是 golden 的主要来源，而 G1 需要 golden，所以它必须排在 G1 之前。旧判断的依据是「演化期主战场是合成图」，那条仍然成立，但合成图提供的是**负控制**，不是 golden。两者角色不同，我当时混为一谈了。
+
+---
+
+## 8. CPU 匹配后端的三个语义决定
+
+### 8.1 `n_Q` 是拓扑支持，`n_X` 是条件支持
+
+论文 §6.1 原文：「The first count measures **topological support**, and the second measures **condition support**」。据此划分：
+
+| | 包含的原子 | 在哪一阶段保证 |
+|---|---|---|
+| 拓扑（计入 `n_Q`） | **正**边原子 | 候选生成 + `Consistent` 增量剪枝 + `VerifySeedTopology` |
+| 条件（计入 `n_X`） | **否定**边原子 + 全部属性原子 | 叶子节点 `ConditionsHold` |
+
+我第一版把所有原子都塞进叶子判定，导致 `n_Q` 退化成「类型一致的完整赋值数」，对已绑定 root 的模式恒为 1。自环测试抓到了这个错误。
+
+否定边原子归入条件而非拓扑，理由是否定不能用来生成候选：「不存在这条边」不给出任何候选顶点，用它剪枝会得到空候选集，从而把本应计入 `n_Q` 的赋值整个剪掉。
+
+### 8.2 属性缺失是三值，不是假
+
+`x.A > 10` 而 A 缺失时，该匹配**不计入 `n_X`，但枚举仍然是穷尽的**（`status` 保持 `kComplete`）。
+
+理由：若把缺失当成「假」记进日志，它与「属性确实不满足」就无法区分；若升级成整体 `kUnevaluable`，则属性稀疏的真实图上 `n_X` 几乎永远算不出来。三值逻辑是唯一同时满足两者的选择。
+
+但**属性列根本未声明**是另一回事，那是模式与 schema 不匹配，报 `kUnevaluable`。两者的区分点在 `Graph::FindAttribute` 返回 nullptr 还是 `GetAttribute` 返回 false。
+
+### 8.3 不可求值一律 `kUnevaluable`，绝不当成 false
+
+以下五种情况全部报 `kUnevaluable`，`exhaustive()` 为假，依赖它的 metric 必须返回 `Unknown`：
+
+- `MlPredicate`（CPU 后端 v1 无 `MlModelRegistry`）
+- 引用未声明的属性列
+- 类别属性上使用 `lt/le/gt/ge`（字典编码序比较无意义，见 `graph.h` 的 `AttributeKind`）
+- 常量无法解析为数值
+- `var_types` 非空但长度与 `query_vars` 不符（半长会被静默当成「无约束」，把建模错误变成一次错误但看起来正常的匹配）
+
+把 ML 谓词当成 false 是最危险的一种：它会让 `n_X` 偏低、`d_ctrl` 偏高、`a_obs` 偏低，全部不报错。
+
+### 8.4 开发过程中真实写出又修掉的两个 bug
+
+都由测试先抓到，不是事后补测。
+
+1. **两端都预先绑定的边原子从未被检查。** `Consistent` 只在某个变量被赋值的时刻检查经过它的原子，而由 root 或 θ 预先绑定的变量没有这个时刻。后果是自环与 θ 绑定的边被无条件当成成立，`n_Q` 偏高且不报错。修法是加 `VerifySeedTopology`。
+2. **自环在递归赋值路径上漏检。** `Consistent` 原判据是 `if (!bound[sv] || !bound[dv]) continue;`，而调用点的 `bound[v]` 还是 0，于是 `var_src == var_dst == v` 的自环永远被跳过。修法是判据改为「已绑定**或**就是正在试探的 v」。
+
+两个 bug 的共同形态是**静默偏高**，即 `n_Q` 比真值大。在本项目里这会直接抬高 `a_obs`，让一个错误的 motif 通过质量剪枝。这正是 architecture.md §15.3 第 1 条（C++ 的静默错误会污染 fitness）的具体实例，也说明为什么每个后端都要配行为测试而不只是编译通过。
+
+### 8.5 接口上的一处调整
+
+`MatchQuery` 原有 `CountRooted` 与 `CountSatisfyingAntecedent` 两个方法，合并为 `CountRootedAndSatisfying` 一次返回 `MatchPairCount{rooted, satisfying}`。
+
+理由：`H_X ⊆ H_Q`，求 `n_X` 必须先把 `H_Q` 枚举出来。分成两个方法会让 `a_obs` 对每个 anchor 把同一套枚举跑两遍，而在 2.47M 顶点的图上枚举是主要成本。合并后只需要 `n_Q` 的 metric 也不会更贵，因为 `n_X` 的判定就发生在枚举每个匹配的那一刻。
+
+`MatchOptions`（预算上限）从 `CpuMatchQuery` 的嵌套类型移到 `metric.h`。两个理由：CPU 与 GPU 后端共用同一套上限语义；而且 C++ 不允许在定义嵌套类型的同一个类里用该类型做默认参数（`default member initializer required before the end of its enclosing class`）。
+
+`MatchCount::exhaustive` 从字段改为 `MatchStatus` 三态加 `exhaustive()` 访问器。`kBudgetExceeded` 与 `kUnevaluable` 对 metric 的含义相同（都返回 Unknown），但对诊断完全不同：前者调大 cap 或换枚举顺序就能解决，后者是能力缺失、调 cap 无用。混成一个 bool 会让两类问题在日志里长得一样。默认值取非 `kComplete`，即安全侧。
 
 图存储层的两个设计决定值得记：
 

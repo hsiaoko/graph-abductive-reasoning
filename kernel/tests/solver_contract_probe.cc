@@ -58,15 +58,16 @@ class ObservationAlignment final : public k::Metric {
 
     double sum = 0.0;
     for (const k::VertexId v : anchors) {
-      const k::MatchCount n_q = ctx.matches->CountRooted(*ctx.motif, v);
-      const k::MatchCount n_x =
-          ctx.matches->CountSatisfyingAntecedent(*ctx.motif, v);
+      const k::MatchPairCount mc =
+          ctx.matches->CountRootedAndSatisfying(*ctx.motif, v);
       // 论文附录 B：匹配不穷尽则分数为 unknown，不得用部分匹配估计替代。
       // 这条对任一 anchor 成立即整体 unknown。
-      if (!n_q.exhaustive || !n_x.exhaustive) return k::Score::Unknown();
-      if (n_q.count == 0) continue;  // 该 anchor 贡献 0，但匹配是穷尽的
-      const double dq = static_cast<double>(n_q.count);
-      const double dx = static_cast<double>(n_x.count);
+      if (!mc.rooted.exhaustive() || !mc.satisfying.exhaustive()) {
+        return k::Score::Unknown();
+      }
+      if (mc.rooted.count == 0) continue;  // 该 anchor 贡献 0，但匹配是穷尽的
+      const double dq = static_cast<double>(mc.rooted.count);
+      const double dx = static_cast<double>(mc.satisfying.count);
       sum += dx * dq / ((dq + 1.0) * (dq + 1.0));
     }
     return k::Score::Value(sum / static_cast<double>(anchors.size()));
@@ -84,8 +85,9 @@ class ObservationAlignment final : public k::Metric {
       .combinable = true,
       .cost = {k::CostComponent::kGraphOp, k::CostComponent::kPredicateEval},
       .unknown_rule =
-          "任一 anchor 的 rooted 匹配未穷尽（MatchCount::exhaustive == false）"
-          "时返回 Unknown；anchors 为空时返回 Unknown。"
+          "任一 anchor 的 rooted 匹配未穷尽（MatchCount::exhaustive() 为假，"
+          "即 status 为 kBudgetExceeded 或 kUnevaluable）时返回 Unknown；"
+          "anchors 为空时返回 Unknown。"
           "不得在部分匹配上返回估计值，也不得把 Unknown 当 0。",
   };
 };

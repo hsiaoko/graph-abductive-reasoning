@@ -84,6 +84,17 @@ struct Atom {
 // Q[x̄](X)：查询变量、指定根变量、前件合取。
 struct Pattern {
   std::vector<SymbolId> query_vars;  // 变量名（符号），下标即 Atom 里的 var_*
+
+  // 顶点类型约束，与 query_vars 等长且按下标对应。
+  //
+  // 必须有这一栏：FinReflectKG 的 19 种 pattern 全部带类型标注
+  // （例如 PERSON -> Has_Stake_In -> ORG -> Discloses -> FIN_METRIC），
+  // MatrixGraph 的 GARPatternArrays 也有 node_label_idx。
+  // 缺了它，每个变量的候选就是全部顶点，既不正确也在 2.47M 顶点的图上不可行。
+  //
+  // kInvalidSymbol 表示该变量不受类型约束。
+  std::vector<SymbolId> var_types;
+
   std::int32_t root_var = 0;         // 论文：let x ∈ x̄ be the designated root
   std::vector<Atom> antecedent;      // X
 };

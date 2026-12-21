@@ -130,9 +130,29 @@ class LedgerView;  // 只读账本投影，定义见 solver_api.h
 // count == 0 只有在穷尽匹配后才是一个真值，否则必须是 unknown。
 // 把两者分开会让 metric 有机会读到 count 而忘了检查穷尽性——那正是
 // 「unknown 被当成 0」这条禁令要防的失败形态。
+//
+// 三种状态必须分开，因为它们对 metric 的含义相同、对诊断的含义完全不同：
+//   kComplete       穷尽枚举，count 是真值
+//   kBudgetExceeded 命中 cap，count 只是下界
+//   kUnevaluable    含无法求值的谓词（例如未在 registry 里的 ML 模型），
+//                   count 无意义
+// 后两者都要求 metric 返回 Unknown（论文附录 B：「If matching is incomplete,
+// the score is unknown; no partial-match estimate is substituted」）。
+// 但前者调大 cap 或换更省的枚举顺序就能解决，后者是能力缺失、调 cap 无用。
+// 混成一个 bool 会让这两类问题在日志里长得一样，从而被误诊。
+enum class MatchStatus : std::uint8_t {
+  kComplete,
+  kBudgetExceeded,
+  kUnevaluable,
+};
+
 struct MatchCount {
   std::size_t count = 0;
-  bool exhaustive = false;
+  // 默认取非 kComplete，即安全侧：忘了设 status 的后果是分数变 Unknown，
+  // 而不是把一个不完整的计数当成真值。
+  MatchStatus status = MatchStatus::kBudgetExceeded;
+
+  bool exhaustive() const noexcept { return status == MatchStatus::kComplete; }
 };
 
 // Kernel 暴露给 Metric 的窄查询接口。
@@ -152,17 +172,37 @@ struct MatchCount {
 //
 // d_ctrl 需要「移除 θ 里的 root 绑定、其余绑定不变」后以 u 为根重算。
 // 这不需要新接口：调用方构造一个 θ 去掉 root 绑定的 Motif 传进来即可。
+// 匹配后端的预算上限。放在接口旁边而不是某个实现里，因为 CPU 与 GPU 后端
+// 需要同一套上限语义，且这两个值直接决定 MatchCount::status 何时变成
+// kBudgetExceeded —— 那是 metric 返回 Unknown 的触发条件，属接口语义。
+struct MatchOptions {
+  std::size_t max_expansions = kMaxMatchExpansionsPerMetric;
+  std::size_t max_predicate_checks = kMaxPredicateChecksPerMetric;
+};
+
+// 一次枚举同时得到 n_Q 与 n_X。
+struct MatchPairCount {
+  MatchCount rooted;      // n_Q(μ,root,G)，论文 §6.1 的 |H_Q|
+  MatchCount satisfying;  // n_X(μ,root,G)，论文 §6.1 的 |H_X|
+};
+
 class MatchQuery {
  public:
   virtual ~MatchQuery() = default;
 
-  // n_Q(μ,root,G)：rooted 于 root、且与 μ.θ 在所有已绑定变量上一致的
-  // 模式 Q 匹配数。论文 §6.1 的 H_Q。
-  virtual MatchCount CountRooted(const Motif& motif, VertexId root) const = 0;
-
-  // n_X(μ,root,G)：上述匹配中同时满足前件 X 的数量。论文 §6.1 的 H_X。
-  virtual MatchCount CountSatisfyingAntecedent(const Motif& motif,
-                                               VertexId root) const = 0;
+  // rooted 于 root、且与 μ.θ 在所有已绑定变量上一致的模式匹配计数。
+  //
+  // 为什么一次返回两个而不是分成 CountRooted 与 CountSatisfyingAntecedent：
+  // H_X 是 H_Q 的子集，求它必须先把 H_Q 枚举出来。分成两个方法会让
+  // a_obs 对每个 anchor 把同一套枚举跑两遍，而在 2.47M 顶点的图上
+  // 这是主要成本。合成一次调用后，只需要 n_Q 的 metric 也不会更贵，
+  // 因为 n_X 的判定就发生在枚举每个匹配的那一刻。
+  //
+  // root 参数覆盖 μ.θ 中对 root 变量的绑定（若存在）。论文的 d_ctrl 需要
+  // 「移除 θ 里的 root 绑定、其余绑定不变」后以负控制 u 为根重算，
+  // 调用方构造那样的 motif 传进来即可，不需要额外接口。
+  virtual MatchPairCount CountRootedAndSatisfying(const Motif& motif,
+                                                  VertexId root) const = 0;
 
   // A⁻_vis。Kernel 已用 validator 筛过（p₀(u) is validated false），
   // 且与 A⁻_test 保证 disjoint。**永不返回 A⁻_test。**
