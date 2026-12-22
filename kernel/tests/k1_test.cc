@@ -1,0 +1,288 @@
+// K1 的行为测试。
+//
+// 重点覆盖三件事：
+//   1. 结构分量确实从 certified_chains 派生，与 answer.text 无关
+//      （这是「演化不能靠把答案写长来提分」那条保证的可执行形式）
+//   2. 被撤销的证书不贡献答案内容
+//   3. CompareFitness 是严格字典序，低位不能在高位接近时翻盘
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "rsi/kernel/certificate.h"
+#include "rsi/kernel/graph.h"
+#include "rsi/kernel/k1.h"
+
+namespace {
+
+namespace k = rsi::kernel;
+
+int g_failures = 0;
+
+void Expect(bool ok, const char* what) {
+  if (ok) {
+    std::printf("  ok    %s\n", what);
+  } else {
+    std::printf("  FAIL  %s\n", what);
+    ++g_failures;
+  }
+}
+
+void ExpectClose(double got, double want, const char* what) {
+  const bool ok = (got - want) < 1e-9 && (want - got) < 1e-9;
+  if (ok) {
+    std::printf("  ok    %s（%.6f）\n", what, got);
+  } else {
+    std::printf("  FAIL  %s（得到 %.6f，期望 %.6f）\n", what, got, want);
+    ++g_failures;
+  }
+}
+
+k::SymbolTable g_sym;
+k::SymbolId S(const char* n) { return g_sym.Intern(n); }
+
+// 0(PERSON) --stake--> 1(ORG) --discloses--> 2(FIN)
+//                          \--discloses--> 3(FIN)   （干扰项）
+struct World {
+  k::Graph graph;
+  std::vector<std::string> evidence = {"stake(0,1)", "discloses(1,2)",
+                                       "discloses(1,3)"};
+  k::SymbolId person, org, fin, stake, discloses;
+
+  World() {
+    person = S("PERSON");
+    org = S("ORG");
+    fin = S("FIN_METRIC");
+    stake = S("has_stake_in");
+    discloses = S("discloses");
+    graph.AddVertex(person);
+    graph.AddVertex(org);
+    graph.AddVertex(fin);
+    graph.AddVertex(fin);
+    graph.AddEdge(0, 1, stake);
+    graph.AddEdge(1, 2, discloses);
+    graph.AddEdge(1, 3, discloses);
+    std::string err;
+    Expect(graph.Finalize(&err), "World 图 Finalize 成功");
+  }
+
+  // 单条边规则的 motif，head 是该边。
+  k::Motif EdgeMotif(k::SymbolId label, int src_var, int dst_var,
+                     k::SymbolId src_type, k::SymbolId dst_type) const {
+    k::Motif m;
+    m.rule.pattern.query_vars = {S("u"), S("v")};
+    m.rule.pattern.var_types = {src_type, dst_type};
+    m.rule.pattern.root_var = 0;
+    k::Atom a;
+    a.body = k::EdgePredicate{src_var, dst_var, label};
+    m.rule.pattern.antecedent = {a};
+    m.rule.head.body = k::EdgePredicate{src_var, dst_var, label};
+    m.rule.reading = k::Reading::kProposed;
+    return m;
+  }
+};
+
+// 登记并认证一条边应用，返回证书。
+k::CertificateRef CertifyEdge(k::CertificateStore& store, const k::Motif& motif,
+                              k::VertexId src, k::VertexId dst,
+                              k::VertexId target, const std::string& leaf,
+                              const std::string& app_id) {
+  k::Binding grounding;
+  grounding.entries = {{0, src}, {1, dst}};
+  store.RegisterGroundedApplication(app_id, motif, grounding);
+  k::CertifyRequest req;
+  req.application_id = app_id;
+  req.motif = motif;
+  req.grounding = grounding;
+  req.target_anchor = target;
+  req.leaf_premises = {leaf};
+  const auto result = store.Certify(req);
+  return result.ok ? result.certificate : k::CertificateRef{};
+}
+
+}  // namespace
+
+int main() {
+  std::printf("K1\n");
+  World w;
+  k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+
+  const k::Motif stake_motif = w.EdgeMotif(w.stake, 0, 1, w.person, w.org);
+  const k::Motif disc_motif = w.EdgeMotif(w.discloses, 0, 1, w.org, w.fin);
+
+  const k::CertificateRef hop1 =
+      CertifyEdge(store, stake_motif, 0, 1, 0, "stake(0,1)", "a1");
+  const k::CertificateRef hop2 =
+      CertifyEdge(store, disc_motif, 1, 2, 0, "discloses(1,2)", "a2");
+  Expect(hop1.valid() && hop2.valid(), "两跳都拿到证书");
+
+  k::Chain chain;
+  chain.target_anchor = 0;
+  chain.steps = {hop1, hop2};
+  chain.retained_motifs = {stake_motif, disc_motif};
+
+  k::Solution solution;
+  solution.certified_chains = {chain};
+  // answer.text 刻意写成很长且与推理无关的文本。
+  // 若 K1 的任何结构分量受它影响，下面关于「文本长度不影响分数」的断言就会红。
+  solution.answer.text =
+      "this is a very long answer text that mentions charles csco and apjc "
+      "revenue many many many times, plus a lot of padding words that have "
+      "nothing to do with the certified chains, repeated again and again and "
+      "again to make the text deliberately longer than the golden answer so "
+      "that any length-sensitive metric would show a difference here";
+
+  k::Instance instance;
+  instance.golden_path.nodes = {0, 1, 2};
+  instance.golden_path.relations = {w.stake, w.discloses};
+  instance.golden_path.entities = {
+      {0, "charles", "Charles", 0, "PERSON"},
+      {1, "csco", "CSCO", 1, "ORG"},
+      {2, "apjc revenue", "APJC Revenue", 2, "FIN_METRIC"},
+  };
+  instance.observation.anchors = {0};
+
+  k::K1Inputs inputs;
+  inputs.solution = &solution;
+  inputs.instance = &instance;
+  inputs.certificates = &store;
+
+  const k::K1Components k1 = k::ComputeK1(inputs);
+
+  // --- 结构分量 ----------------------------------------------------------
+  Expect(k1.entity_slots_total == 3, "golden 有 3 个实体槽");
+  ExpectClose(k1.entity_coverage, 1.0, "三个 golden 实体都在派生顶点集里");
+  Expect(k1.entity_slots_matched == 3, "命中 3 槽");
+
+  ExpectClose(k1.path_precision, 1.0, "派生的 2 个三元组都在 golden 里");
+  ExpectClose(k1.path_recall, 1.0, "golden 的 2 个三元组都被派生覆盖");
+  ExpectClose(k1.path_f1, 1.0, "path F1 = 1.0");
+  Expect(k1.matches_reference_path, "派生路径与参考路径完全相同");
+
+  ExpectClose(k1.certified_target_coverage, 1.0,
+              "唯一的 anchor 被认证链解释");
+  Expect(k1.anchors_total == 1 && k1.anchors_certified == 1,
+         "anchor 计数正确");
+
+  // --- 文本长度不影响结构分量 --------------------------------------------
+  //
+  // 这是「K1 从认证链派生而不是比对 answer.text」那条设计决定的可执行形式。
+  // 实测 corr(答案长度, 叙述 token F1) = +0.818，若结构分量也随文本长度变化，
+  // 演化就会走向「把答案写长」而不是「把推理做对」。
+  {
+    k::Solution short_answer = solution;
+    short_answer.answer.text = "csco";
+    k::K1Inputs in_short = inputs;
+    in_short.solution = &short_answer;
+    const k::K1Components with_short = k::ComputeK1(in_short);
+    Expect(with_short.entity_coverage == k1.entity_coverage &&
+               with_short.path_f1 == k1.path_f1 &&
+               with_short.certified_target_coverage ==
+                   k1.certified_target_coverage,
+           "答案从 60 词换成 1 词，三个结构分量完全不变");
+  }
+
+  // --- 部分匹配 ----------------------------------------------------------
+  {
+    k::Instance partial = instance;
+    partial.golden_path.entities = {
+        {0, "charles", "Charles", 0, "PERSON"},
+        {1, "csco", "CSCO", 1, "ORG"},
+        {2, "emea revenue", "EMEA Revenue", 999, "FIN_METRIC"},  // 不在链里
+    };
+    k::K1Inputs in2 = inputs;
+    in2.instance = &partial;
+    const k::K1Components r = k::ComputeK1(in2);
+    ExpectClose(r.entity_coverage, 2.0 / 3.0, "两个槽命中 → 2/3");
+    Expect(r.slot_matched.size() == 3 && r.slot_matched[0] == 1 &&
+               r.slot_matched[1] == 1 && r.slot_matched[2] == 0,
+           "逐槽命中标记正确");
+  }
+
+  // --- 派生多出一个三元组时 precision 下降 -------------------------------
+  {
+    const k::CertificateRef extra =
+        CertifyEdge(store, disc_motif, 1, 3, 0, "discloses(1,3)", "a3");
+    k::Solution wider = solution;
+    k::Chain wide_chain = chain;
+    wide_chain.steps = {hop1, hop2, extra};
+    wider.certified_chains = {wide_chain};
+    k::K1Inputs in3 = inputs;
+    in3.solution = &wider;
+    const k::K1Components r = k::ComputeK1(in3);
+    ExpectClose(r.path_precision, 2.0 / 3.0, "多出 1 个三元组 → precision 2/3");
+    ExpectClose(r.path_recall, 1.0, "recall 不受影响");
+    Expect(!r.matches_reference_path, "不再等于参考路径");
+    ExpectClose(r.entity_coverage, 1.0,
+                "entity_coverage 是集合成员判定，多出的顶点不影响已命中的槽");
+  }
+
+  // --- 被撤销的证书不贡献答案内容 ---------------------------------------
+  {
+    store.Invalidate("discloses(1,2)");
+    const k::K1Components after = k::ComputeK1(inputs);
+    Expect(after.entity_coverage < 1.0,
+           "撤销 hop2 后 entity_coverage 下降（被撤销的证书不贡献顶点）");
+    Expect(after.certified_target_coverage == 0.0,
+           "链里有一步不再 certified → 该 anchor 不算被解释");
+  }
+
+  // --- 空输入 ------------------------------------------------------------
+  {
+    const k::K1Components none = k::ComputeK1(k::K1Inputs{});
+    Expect(none.entity_coverage == 0.0 && none.path_f1 == 0.0,
+           "空输入返回全 0 而不是崩溃");
+
+    k::Instance no_golden;
+    no_golden.observation.anchors = {0};
+    k::K1Inputs in4;
+    in4.solution = &solution;
+    in4.instance = &no_golden;
+    in4.certificates = &store;
+    const k::K1Components r = k::ComputeK1(in4);
+    Expect(r.entity_slots_total == 0 && r.entity_coverage == 0.0,
+           "无 golden 的案返回 0（调用方据此判断不可评分）");
+  }
+
+  // --- CompareFitness 的严格字典序 --------------------------------------
+  {
+    const k::FitnessKey a{0.80, 0.10, 100.0};
+    const k::FitnessKey b{0.75, 0.99, 1.0};
+    Expect(k::CompareFitness(a, b) < 0,
+           "coverage 高者胜，即使 path_f1 与 cost 都更差");
+    Expect(k::CompareFitness(b, a) > 0, "反向比较一致");
+
+    const k::FitnessKey c{0.80, 0.50, 100.0};
+    const k::FitnessKey d{0.80, 0.40, 1.0};
+    Expect(k::CompareFitness(c, d) < 0,
+           "coverage 相同时 path_f1 高者胜，即使 cost 更差");
+
+    const k::FitnessKey e{0.80, 0.50, 10.0};
+    const k::FitnessKey f{0.80, 0.50, 20.0};
+    Expect(k::CompareFitness(e, f) < 0, "前两位相同时 cost 低者胜");
+
+    Expect(k::CompareFitness(e, e) == 0, "完全相同的键等价");
+
+    // 权重合成会翻盘的情形：0.9*a + 0.1*b 下 b 的 path_f1 优势能盖过
+    // a 的 coverage 优势。字典序不会。
+    const k::FitnessKey g{0.51, 1.00, 0.0};
+    const k::FitnessKey h{0.50, 0.00, 0.0};
+    Expect(k::CompareFitness(g, h) < 0,
+           "coverage 差 0.01 也不能被 path_f1 的任意优势翻盘");
+  }
+
+  // --- MakeFitnessKey ----------------------------------------------------
+  {
+    k::K1Components c;
+    c.entity_coverage = 0.75;
+    c.path_f1 = 0.25;
+    const k::FitnessKey key = k::MakeFitnessKey(c, 42.0);
+    Expect(key.entity_coverage == 0.75 && key.path_f1 == 0.25 &&
+               key.cost == 42.0,
+           "MakeFitnessKey 按固定顺序装配三个分量");
+  }
+
+  std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败",
+              g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

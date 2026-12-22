@@ -167,9 +167,11 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 12 | `KernelRuntime` 端到端 | GREEN（50 条断言） |
 | 13 | `GraphIr` 图 IR 读取器 | GREEN（27 条断言） |
 | 14 | `CaseIr` case IR 读取器 | GREEN（47 条断言） |
-| 15 | loader 纯函数与数据集事实（Python） | GREEN（45 项断言） |
+| 15 | `K1` 行为测试 | GREEN（29 条断言） |
+| 16 | 答案文本指标跨语言核对（Python，555 案逐案） | GREEN（最大逐案差 0.000e+00） |
+| 17 | loader 纯函数与数据集事实（Python） | GREEN（45 项断言） |
 
-合计 347 条断言（C++ 302 + Python 45）。
+合计 380 条断言（C++ 331 + Python 49）。第 16 项是唯一一条**跨语言**核对。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -182,16 +184,21 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `ClaimTextCoverage` 改成区间长度求和而非并集 | 第 8 项 RED，重叠区间用例得到 **1.5000** 对期望 1.0000，退出码 **1** |
 | `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
 | `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
+| `DeriveFromChains` 不检查 `invalidated_by` | 第 15 项 RED，「撤销 hop2 后 entity_coverage 下降」FAIL，退出码 **1** |
+| `answer_metrics.py` 第一版凭「标准 SQuAD 长什么样」写而非读原件 | 第 16 项 RED，**58 处不一致**，最大逐案差 1.588e-02 |
 | `Ledger` 去掉 ε 下界（`max(amount, epsilon)` → `amount`） | 第 11 项 RED，**4 条断言 FAIL**，含「申报 0 成本时仍在 9 步内耗尽」与「未触及硬上限」，退出码 **1** |
 | `KernelRuntime::Finalize` 让 `claims_cover_text` 恒真 | 第 12 项 RED，**3 条断言 FAIL**（零 claim 自由文本、覆盖率如实报告、夹带未登记内容），退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-七条值得记的细节：
+九条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
 4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
+8. 第 16 项抓到的漂移不是假想的。第一版 `eval/answer_metrics.py` 是凭「标准 SQuAD 脚本长什么样」写的而不是读原件，三处与原件不同：去标点与去冠词的**先后顺序反了**（原件先去标点）、`f1_score` 的双空边界原件返回 **1.0** 而我写了 0.0、空输入的早返回缺失。555 案中 58 处不一致。改成逐字照抄后最大逐案差 `0.000e+00`，mean 精确等于既有基线的 `0.194225174533`。
+9. 同一轮里还有一次更贵的漂移：曾在 C++ 里复刻 `normalize_answer`，14/555 案不一致，根因是 Python 正则的 `\w` 是 Unicode 感知的（U+2019 `’` 不是词字符，所以 `the’` 里的 `the` 会被当独立词删掉），而 C++ 版为了让 `éa` 不被拆开把 >= 0x80 的字节一律当词字符。精确复刻需要 UTF-8 解码加 Unicode 类别表，为一个**只报告、不进 fitness** 的指标付这个代价不值得，因此把文本相似度整个移出 C++，只留 Python 一份实现。
+
 5. 第 10 项写测试时我自己犯了两次错，都是**测试错而不是实现错**：一是 `app_child` 没登记就去 Certify，导致它在第一步就被拒、根本没走到派生前提那条检查（假通过）；二是漏算了另一条也依赖 `stake(0,1)` 的证书，把撤销数写成 2 而实际是 3。两处都靠 RED 暴露。
 7. 第 11 项的终止性断言是论文终止性论证的**可执行形式**：循环里每次申报 0 成本（最坏情况），若 ε 失效就会跑到硬上限 1000 步。注入去掉 ε 后它确实 FAIL，说明这条断言真的在测终止性而不是在测别的。
 
@@ -222,8 +229,14 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 1. ~~C++ 侧读 case IR~~ → 已定为 **TSV** 并实现（`kernel/src/case_ir.cc`，47 条断言，pin 第 14 项）。不引 JSON 库的理由：case IR 结构扁平，逐行读加按首列分派几十行就够，且格式错误能精确定位到行号，而 JSON 解析器给的位置通常没这么有用。Python 侧同时写 JSON 供人排查，两份产物同一次运行产生因此不会不一致。
    **真实数据往返已验证**：C++ 读 `data/finreflectkg/cases.tsv`（706 KB）得到 CASE 555 / excluded 255 / has_golden 300、GP_ENT 1016、GP_NODE 1016、GP_REL 716、GP_PROV 707、STRATUM 1665、ANCHOR 300、槽数分布 3槽=184 / 4槽=116，与 Python 发射端逐项一致；另对三案做了内容级比对（问题前缀、答案字节数、答案头 40 字节、答案尾 25 字节）。
-2. **K1 的实现**：`entity_coverage`（从认证链派生，与 `GoldenPath.entities` 的 VertexId 比对）、`path_f1`、`narrative_token_f1`（只报告）。依赖 loader 提供的 golden，因此排在第 1 步之后。K2 已在 `KernelRuntime::Finalize` 里实现并测过。
-   另外 `Check` 的 `kControl` 与 `kRival` 两类 objection 目前返回 `kUnavailable`，需要补 Kernel 侧支持（见 §10.3）。
+2. ~~K1 的实现~~ → `kernel/src/k1.cc` + `k1.h`，29 条断言，pin 第 15 项。三个结构分量：
+   - `entity_coverage`：集合成员判定而不是逐位置比对，因为链的长度与顺序不必与 golden 一致（论文允许 valid target-linked alternatives），逐位置比对会把「路径不同但合法」的替代解释判成 0 分
+   - `path_f1`：三元组集合级 P/R/F1
+   - `certified_target_coverage`：按「某条认证链的 `target_anchor`」判定，**不是**「锚点出现在派生顶点里」。后者会把只是路过该顶点的链也算成解释了它
+   - `narrative_token_f1` **不在 C++ 里**，改由 `eval/answer_metrics.py` 计算，理由见上面第 9 条细节；`K1Components` 已移除该字段
+   - `ComposeFitness` 返回类型从 `std::optional<double>` 改成 `std::optional<FitnessKey>`。字典序压成单个 double 必须选权重，而任何权重都会让低位在高位接近时翻盘（权重 0.9/0.1 时 coverage 差 0.05 可被 path_f1 差 0.45 翻盘）。`CompareFitness` 用精确相等而非 epsilon，因为带 epsilon 的比较不满足传递性，会让排序结果依赖比较顺序
+
+   剩下未做的 Kernel 工作：`Check` 的 `kControl` 与 `kRival` 两类 objection 仍返回 `kUnavailable`（§10.3）；`Ground` 与 `Check` 尚未按实际图操作量计费（§10.7）。
 3. **最笨的 Solver v0（手写）**。
    ⚠ 这一条与 `architecture.md` §11「Solver 初始版由 LLM_author 借助 Improver 产出」看似冲突，实际是两个不同的东西，必须分清：
 

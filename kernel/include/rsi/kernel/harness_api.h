@@ -56,8 +56,20 @@ struct Budget {
 // 不能按固定字段名读，否则 3-hop 案的中间实体会全部丢失。
 struct GoldenEntity {
   std::size_t position = 0;  // 0 = start，entities.size()-1 = end
-  std::string name;          // 原始名，用于报告与人工核对
+
+  // 图里的真实实体名。K1 的比对用 vertex，这个名字供报告与人工核对。
+  std::string graph_name;
+
+  // QA 数据集的展示名，**仅供报告，不可用于匹配**。
+  //
+  // 两者必须分开存：展示名可能是 '$1.25 Billion Revenue'、'0.4%' 这类
+  // 图里根本不存在的量（实测 116/401 个 end 展示名在图里连子串都没有）。
+  // 拿展示名去图里匹配正是 loader 最初只有 61.4% 命中率的原因，
+  // 而且子串匹配会把 'Accrued Balance' 绑到 'non-accrued balance'。
+  std::string display_name;
+
   VertexId vertex = kInvalidVertex;  // loader 映射后的稠密 id
+  std::string entity_type;           // 顶点类型名，供诊断
 };
 
 // golden 参考路径。来自数据集标注（FinReflectKG 的 path_data），
@@ -261,22 +273,41 @@ struct K1Components {
   std::size_t anchors_total = 0;
   std::size_t anchors_certified = 0;
 
-  // --- 次指标：只报告，不进 fitness ---
+  // 叙述 token F1 与叙述 EM **不在本结构里**。
   //
-  // 叙述 token F1，用与 GraphRAG `src/graphrag/evaluation/metrics.py` 完全
-  // 相同的归一化（小写、去标点、去 a/an/the、合并空格）与相同的 token 级
-  // Counter 交集，目的是与既有基线可比（该基线 555 案 mean = 0.1942、
-  // median = 0.2258、max = 0.5714、171 案为 0）。
-  // 不进 fitness 的理由就是上面那三个相关系数。
-  double narrative_token_f1 = 0.0;
-
-  // 叙述 EM 刻意不实现：实测 0/555。恒为 0 的量不提供任何选择信号，
-  // 留着只会让人误以为它是一项有效指标。
+  // 它们由 Python 侧的 eval/answer_metrics.py 计算并随 RunResult 一起报告，
+  // 不进 fitness。理由见 k1.h：C++ 复刻 Python 正则的 Unicode \w 在
+  // 555 案上有 14 案不一致，而为只报告的指标维护第二份实现不值得。
   //
-  // 实体 token F1 同样不实现：对 2.8 token 的短 gold 与 32 token 的答案算
-  // token F1，precision 被压到 mean 0.044，实测无区分度。
-  // 短 gold 的正确用法是 containment（即上面的 entity_coverage），不是 F1。
+  // 顺带记录两个刻意不实现的指标：
+  //   叙述 EM —— 实测 0/555，恒为 0 的量不提供任何选择信号
+  //   实体 token F1 —— 对 2.8 token 的短 gold 与 32 token 的答案算 token F1，
+  //                    precision 被压到 mean 0.044，无区分度；
+  //                    短 gold 的正确用法是 containment（即 entity_coverage）
 };
+
+// 外部 fitness 的字典序键。
+//
+// 为什么不用单个 double：字典序 (entity_coverage, path_f1, cost) 压成一个
+// 标量必须选权重，而任何权重都会让低位在高位接近时反过来主导——
+// 那正是字典序要避免的。例如权重 0.9/0.1 时，coverage 差 0.05 可以被
+// path_f1 差 0.45 翻盘，而字典序要求 coverage 严格优先。
+//
+// 顺序固定为 entity_coverage → path_f1 → cost，与 architecture.md §5 一致，
+// 且**不提供开关**：若可配，Improver 就能通过改优先级来改变外部 fitness，
+// 那是 R3 禁止的。
+struct FitnessKey {
+  double entity_coverage = 0.0;  // 越大越好
+  double path_f1 = 0.0;          // 越大越好
+  double cost = 0.0;             // 越小越好
+};
+
+// 字典序比较。返回负数表示 a 优于 b，0 表示等价，正数表示 b 优于 a。
+//
+// 用「优于」而不是「小于」定义方向，是为了让调用点读起来是
+// `CompareFitness(candidate, incumbent) < 0` 即「候选更好」，
+// 不必在脑子里翻转 cost 的方向。
+int CompareFitness(const FitnessKey& a, const FitnessKey& b) noexcept;
 
 // ---------------------------------------------------------------------------
 // 一次运行的完整结果
@@ -400,14 +431,14 @@ class Harness {
                             SolverFactory& factory,
                             const std::string& solver_path, bool cold) = 0;
 
-  // 按 ObjectiveSpec 合成 K1 分量为单一标量（或报告 incomparable）。
+  // 按 ObjectiveSpec 把 K1 分量合成字典序键。
   //
-  // 返回 nullopt 表示 incomparable —— 论文 §7.2：
-  //   "An incomparable candidate leaves the incumbent unchanged."
-  // 调用方（Python 侧的 archive 选择）必须显式处理 nullopt，
-  // 不得用 value_or 降级。
-  virtual std::optional<double> ComposeFitness(const RunResult& r,
-                                              const ObjectiveSpec& obj) const = 0;
+  // 返回 nullopt 表示这一案不可评分（例如被 loader 排除、没有 golden）。
+  // 调用方必须显式处理 nullopt，不得用 value_or 降级——那会把「无法评分」
+  // 变成「得了 0 分」，从而让一个跑挂了的 Solver 与一个真的做得差的
+  // Solver 无法区分。
+  virtual std::optional<FitnessKey> ComposeFitness(
+      const RunResult& r, const ObjectiveSpec& obj) const = 0;
 };
 
 }  // namespace rsi::kernel
