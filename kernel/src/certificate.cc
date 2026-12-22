@@ -52,9 +52,11 @@ namespace {
 // 「这条证书声称的匹配在当前图版本上是否仍然成立」。分两处写会让
 // 认证时通过、重放时不通过（或反之）成为可能，而那正是 K2 要防的。
 ApplicationState VerifyGrounding(const Graph& graph, const Motif& motif,
-                                 const Binding& grounding) {
+                                 const Binding& grounding,
+                                 std::size_t* atoms_evaluated) {
   bool saw_unknown = false;
   for (const Atom& atom : motif.rule.pattern.antecedent) {
+    if (atoms_evaluated != nullptr) ++*atoms_evaluated;
     AtomTruth truth = AtomTruth::kUnknown;
     // 不可求值属能力缺失，按论文的「unfinished check」处理为 unresolved，
     // 而不是当成 false 去 refuted。两者的诊断含义完全不同。
@@ -115,8 +117,9 @@ CertifyResult CertificateStore::Certify(const CertifyRequest& request) {
     }
   }
 
-  const ApplicationState verified =
-      VerifyGrounding(graph_, it->second.motif, request.grounding);
+  last_cost_ = StoreCost{};
+  const ApplicationState verified = VerifyGrounding(
+      graph_, it->second.motif, request.grounding, &last_cost_.predicate_checks);
   if (verified == ApplicationState::kRefuted) {
     result.ok = true;
     result.state = ApplicationState::kRefuted;
@@ -231,10 +234,16 @@ bool CertificateStore::AssembleChain(const Chain& chain,
   // 论文 §4：证书是「finite, acyclic, target-linked dependency DAG whose leaf
   // premises belong to E_O」。三条都在这里查，而不是信任 Certify 时的局部检查，
   // 因为链把多条证书拼在一起后可能引入 Certify 时不存在的环。
+  last_cost_ = StoreCost{};
   std::vector<CertificateRef> closure;
   for (const CertificateRef step : chain.steps) {
     if (!CollectClosure(step, &closure)) return fail("依赖闭包中存在环");
   }
+  // 闭包节点数是组装的真实工作量：环检测、target-linkage 与叶前提检查
+  // 都要对每个节点各走一遍。只按 chain.steps.size() 计费会让
+  // 「一条链引用一个深依赖的证书」与「引用一个叶证书」等价，
+  // 而前者的实际检查量大得多。
+  last_cost_.closure_nodes = closure.size();
   for (const CertificateRef ref : closure) {
     const CertificateNode& node = nodes_[ref_index_.at(ref.id)];
     // target-linked：闭包内每个节点都必须指向同一个观测锚点。
@@ -306,9 +315,11 @@ bool CertificateStore::Replay(CertificateRef ref, std::string* reason) const {
   if (node == nullptr) return fail("证书不存在");
   if (!node->invalidated_by.empty()) return fail("证书已被撤销");
 
+  last_cost_ = StoreCost{};
+  last_cost_.replays = 1;
   // 在当前图上重放：grounding 是否仍满足模式。
-  const ApplicationState verified =
-      VerifyGrounding(graph_, node->motif, node->grounding);
+  const ApplicationState verified = VerifyGrounding(
+      graph_, node->motif, node->grounding, &last_cost_.predicate_checks);
   if (verified != ApplicationState::kLocallyChecked) {
     return fail("重放时 grounding 不再满足模式");
   }

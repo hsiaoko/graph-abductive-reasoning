@@ -164,7 +164,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 9 | `CpuMatchQuery` 行为测试 | GREEN（36 条断言） |
 | 10 | `CertificateStore` 行为测试 | GREEN（33 条断言） |
 | 11 | `Ledger` 行为测试 | GREEN（35 条断言） |
-| 12 | `KernelRuntime` 端到端 | GREEN（50 条断言） |
+| 12 | `KernelRuntime` 端到端 + 计费 + 终止性 | GREEN（75 条断言） |
 | 13 | `GraphIr` 图 IR 读取器 | GREEN（27 条断言） |
 | 14 | `CaseIr` case IR 读取器 | GREEN（47 条断言） |
 | 15 | `K1` 行为测试 | GREEN（29 条断言） |
@@ -185,6 +185,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `CpuMatchQuery` 去掉播种后拓扑验证 + 退回自环漏检 | 第 9 项 RED，「顶点 4 无自环 → 0 匹配」FAIL，退出码 **1** |
 | `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
 | `DeriveFromChains` 不检查 `invalidated_by` | 第 15 项 RED，「撤销 hop2 后 entity_coverage 下降」FAIL，退出码 **1** |
+| `Ground` 去掉预算拦截 | 第 12 项 RED，**2 条断言 FAIL**（「有限轮内 Ground 开始失败」跑满 1000 轮、「耗尽后 Ground 被拦」），退出码 **1** |
 | `answer_metrics.py` 第一版凭「标准 SQuAD 长什么样」写而非读原件 | 第 16 项 RED，**58 处不一致**，最大逐案差 1.588e-02 |
 | `Ledger` 去掉 ε 下界（`max(amount, epsilon)` → `amount`） | 第 11 项 RED，**4 条断言 FAIL**，含「申报 0 成本时仍在 9 步内耗尽」与「未触及硬上限」，退出码 **1** |
 | `KernelRuntime::Finalize` 让 `claims_cover_text` 恒真 | 第 12 项 RED，**3 条断言 FAIL**（零 claim 自由文本、覆盖率如实报告、夹带未登记内容），退出码 **1** |
@@ -485,8 +486,28 @@ FinReflectKG 没有属性列（只有 `entity_type` 作顶点标签），因此�
 
 `ml_inventory()` 返回空而不是造假条目。declared inventory 为空时 LLM 就不该提出 `M(x,y,l)` 谓词，而提出后也会在 `Ground` 被判 `kUnevaluable`。
 
-### 10.7 一处待补的接线
+### 10.7 计费接线与预算拦截（已完成）
 
-`Invalidate` 会对撤销数按 `kInvalidation` 分量计费，依据是论文 §4 把 invalidation 列为 ledger 的收费项。不计费的话，一个频繁触发失效的 Solver 可以把成本藏在这个动作里。
+接线之前最严重的洞是 **`Ground` 完全不计费**，而它是整个系统里最贵的操作（在 491,139 顶点的子图上做 rooted 枚举）。一个 Solver 可以无限次调用它，预算永不递减，论文的终止性保证当场失效。
 
-但 `Ground` 与 `Check` 目前**没有**按实际图操作量计费，只有 `RequestGuidance` 按次计 `kModelCall`。`EnumerateRootedMatches` 已经返回 `expansions` 与 `predicate_checks`，接线是直接的，留到 K1 那一批一起做，因为那时才有 harness 侧的账本核对。
+现在的计费映射：
+
+| 操作 | 计费分量 | 计量依据 |
+|---|---|---|
+| `Ground` | `kGraphOp` + `kPredicateEval` | `EnumerateRootedMatches` 返回的 `expansions` 与 `predicate_checks` |
+| `Check` | 边原子 → `kGraphOp`，属性原子 → `kPredicateEval` | 逐原子，各 1 单位 |
+| `Certify` | `kPredicateEval` | `StoreCost::predicate_checks` |
+| `Assemble` | `kCertificate` | `StoreCost::closure_nodes` |
+| `Invalidate` | `kInvalidation` | 本次撤销的证书数 |
+| `RequestGuidance` | `kModelCall` | 每次调用 1 单位 |
+| `Finalize` | `kCertificate` + `kPredicateEval`，**从预留 B_s 扣** | 每条链每步的重放 + 每条 claim 的证书查找 |
+
+**分量归因不能混。** `Check` 里边原子计入 `kGraphOp`、属性原子计入 `kPredicateEval`，因为混成一个分量会让 Gate C 的归因守恒检查失去意义。GARAgent 把 HDC encode 记进 `generation_wall` 而非 `score_wall` 导致一次误诊并回退一个方向，就是归因错位的后果。
+
+`Assemble` 按**闭包节点数**而不是 `chain.steps.size()` 计费：一条链引用一个深依赖的证书与引用一个叶证书，steps 数相同而实际检查量差很多。
+
+`Finalize` 从预留扣且**不做预算拦截**。论文要求预留 B_s 保证搜索预算耗尽后仍付得起定稿；若在这里拦截，一个正常跑完搜索的 Solver 就交不出答案，而它会看起来像「K2 失败」，实际是预算被搜索吃光了。
+
+**预算拦截才是终止性的执行点，记账不是。** 只记账不拦截的话「运行时看门狗会中断 Solver」只是一句说法：Solver 可以继续调用 Kernel，Kernel 继续干活并把费用记在已为 0 的账上。因此 `Ground` / `Check` / `Certify` / `Assemble` 四个昂贵操作开头都检查 `search_budget_exhausted()`，耗尽即返回失败。配合 ε > 0 的扣费下界，有限轮内必然收敛。测试里有一条断言直接跑这个循环（上限 1000 轮，实际远小于此即失败）。
+
+`CertificateStore` 增 `StoreCost` 与 `last_cost()`，由 store 报实际消耗而不是让调用方估。调用方看不到内部做了多少次求值与遍历，估算就会与实际不符，而 Gate C 要求的正是「账本上记的量 == 实际做的量」。每次公开操作开头清零，因此它总是「最近一次」而不是累计值，累计值在账本里。

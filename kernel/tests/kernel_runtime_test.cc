@@ -424,6 +424,194 @@ int main() {
     Expect(!r.claims_backed_by_certificates, "撤销使 claim 失去证书支撑");
   }
 
+  // --- 计费接线 ----------------------------------------------------------
+  {
+    // 每个操作前后取账本差值，验证计费确实发生且落在正确的分量上。
+    World w2;
+    k::CertificateStore store2(w2.graph, w2.evidence, w2.graph.graph_version());
+    k::Budget b = w2.MakeBudget();
+    for (std::size_t i = 0; i < k::kCostComponentCount; ++i) b.limit[i] = 1e9;
+    k::Ledger big(b);
+    k::KernelRuntime::Deps d2 = deps;
+    d2.graph = &w2.graph;
+    d2.certificates = &store2;
+    d2.ledger = &big;
+    d2.guidance = nullptr;
+    k::KernelRuntime rt2(d2);
+
+    const k::Motif m = ChainMotif(w2);
+    const double g0 = big.spent(k::CostComponent::kGraphOp);
+    const double p0 = big.spent(k::CostComponent::kPredicateEval);
+    const auto grounded = rt2.Ground(m);
+    Expect(grounded.ok, "计费测试的前提：Ground 成功");
+    Expect(big.spent(k::CostComponent::kGraphOp) > g0,
+           "Ground 对 kGraphOp 计费（此前完全免费，是最贵的操作）");
+
+    // Check 的边原子计入 kGraphOp
+    k::Objection obj;
+    obj.kind = k::ObjectionKind::kPremise;
+    k::Atom ea;
+    ea.body = k::EdgePredicate{0, 1, w2.stake};
+    obj.assertion = {ea};
+    obj.binding.entries = {{0, 0}, {1, 1}};
+    const double g1 = big.spent(k::CostComponent::kGraphOp);
+    const double p1 = big.spent(k::CostComponent::kPredicateEval);
+    (void)rt2.Check(obj);
+    Expect(big.spent(k::CostComponent::kGraphOp) > g1,
+           "Check 的边原子计入 kGraphOp");
+    Expect(big.spent(k::CostComponent::kPredicateEval) == p1,
+           "边原子不计入 kPredicateEval（分量归因不混）");
+
+    // Check 的属性原子计入 kPredicateEval 而不是 kGraphOp
+    k::Objection obj2;
+    obj2.kind = k::ObjectionKind::kPremise;
+    k::Atom aa;
+    aa.body = k::AttributeCompare{1, w2.amount, k::CompareOp::kGt, "50"};
+    obj2.assertion = {aa};
+    obj2.binding.entries = {{1, 2}};
+    const double g2 = big.spent(k::CostComponent::kGraphOp);
+    const double p2 = big.spent(k::CostComponent::kPredicateEval);
+    (void)rt2.Check(obj2);
+    Expect(big.spent(k::CostComponent::kPredicateEval) > p2,
+           "Check 的属性原子计入 kPredicateEval");
+    Expect(big.spent(k::CostComponent::kGraphOp) == g2,
+           "属性原子不计入 kGraphOp");
+
+    // Certify 计入 kPredicateEval
+    k::CertifyRequest req;
+    req.application_id = grounded.applications[0].application_id;
+    req.motif = m;
+    req.grounding = grounded.applications[0].binding;
+    req.target_anchor = 0;
+    req.leaf_premises = {"stake(0,1)", "discloses(1,2)"};
+    const double p3 = big.spent(k::CostComponent::kPredicateEval);
+    const auto certified = rt2.Certify(req);
+    Expect(certified.ok, "计费测试的前提：Certify 成功");
+    Expect(big.spent(k::CostComponent::kPredicateEval) > p3,
+           "Certify 对谓词求值计费");
+
+    // Assemble 按闭包节点数计入 kCertificate
+    k::Chain ch;
+    ch.target_anchor = 0;
+    ch.steps = {certified.certificate};
+    ch.retained_motifs = {m};
+    const double c0 = big.spent(k::CostComponent::kCertificate);
+    const auto assembled = rt2.Assemble(ch);
+    Expect(assembled.ok, "计费测试的前提：Assemble 成功");
+    Expect(big.spent(k::CostComponent::kCertificate) > c0,
+           "Assemble 按闭包节点数对 kCertificate 计费");
+
+    // Finalize 从**预留**扣，不动搜索预算
+    const double search_before = big.spent(k::CostComponent::kCertificate);
+    const double reserve_before =
+        big.reserved_remaining(k::CostComponent::kCertificate);
+    k::Solution sol;
+    sol.certified_chains = {ch};
+    sol.answer.text = "abcd";
+    k::Answer::Claim claim;
+    claim.claim_text = "abcd";
+    claim.text_begin = 0;
+    claim.text_end = 4;
+    claim.certificate = certified.certificate;
+    claim.reading = k::Reading::kProposed;
+    sol.answer.claims = {claim};
+    (void)rt2.Finalize(sol);
+    Expect(big.reserved_remaining(k::CostComponent::kCertificate) <
+               reserve_before,
+           "Finalize 从预留 B_s 扣费");
+    Expect(big.spent(k::CostComponent::kCertificate) == search_before,
+           "Finalize 不动搜索预算（否则定稿会与搜索抢额度）");
+    (void)p0;
+  }
+
+  // --- 终止性：预算耗尽后昂贵操作失败，Finalize 仍可用 -------------------
+  {
+    // 这是论文终止性论证的可执行形式。
+    // 只记账不拦截的话「看门狗会中断 Solver」只是一句说法：
+    // Solver 可以继续调用 Kernel，Kernel 继续干活并把费用记在已为 0 的账上。
+    World w3;
+    k::CertificateStore store3(w3.graph, w3.evidence, w3.graph.graph_version());
+    k::Budget tiny = w3.MakeBudget();
+    // 只把 kGraphOp 卡小，其余分量给足。
+    //
+    // 若把所有分量都卡到 limit=10（预留仅 1.0），而 ε=1.0，那么 Finalize
+    // 对 kCertificate 收一次就把该分量的预留耗尽，
+    // finalization_exhausted() 按「任一分量耗尽」判定就返回真。
+    // 那不是 bug，是预算给得太小；测终止性只需要搜索预算耗尽，
+    // 不需要把预留也一起饿死。
+    for (std::size_t i = 0; i < k::kCostComponentCount; ++i) {
+      tiny.limit[i] = 100000.0;
+    }
+    tiny.limit[static_cast<std::size_t>(k::CostComponent::kGraphOp)] = 10.0;
+    tiny.min_charge_epsilon = 1.0;
+    k::Ledger small(tiny);
+    k::KernelRuntime::Deps d3 = deps;
+    d3.graph = &w3.graph;
+    d3.certificates = &store3;
+    d3.ledger = &small;
+    d3.guidance = nullptr;
+    k::KernelRuntime rt3(d3);
+
+    const k::Motif m = ChainMotif(w3);
+    // 反复 Ground 直到预算耗尽。ε > 0 保证有限步内必然耗尽。
+    int rounds = 0;
+    while (rounds < 1000) {
+      const auto r = rt3.Ground(m);
+      if (!r.ok) break;
+      ++rounds;
+    }
+    Expect(rounds < 1000, "有限轮内 Ground 开始失败（预算拦截生效）");
+    Expect(small.search_budget_exhausted(), "搜索预算确已耗尽");
+
+    const auto g = rt3.Ground(m);
+    Expect(!g.ok && g.reason.find("预算") != std::string::npos,
+           "耗尽后 Ground 被拦并说明原因");
+
+    k::Objection obj;
+    obj.kind = k::ObjectionKind::kPremise;
+    k::Atom ea;
+    ea.body = k::EdgePredicate{0, 1, w3.stake};
+    obj.assertion = {ea};
+    obj.binding.entries = {{0, 0}, {1, 1}};
+    const auto ck = rt3.Check(obj);
+    Expect(!ck.ok, "耗尽后 Check 被拦");
+
+    k::CertifyRequest req;
+    req.application_id = "任意";
+    const auto cf = rt3.Certify(req);
+    Expect(!cf.ok, "耗尽后 Certify 被拦");
+
+    k::Chain ch;
+    ch.target_anchor = 0;
+    const auto as = rt3.Assemble(ch);
+    Expect(!as.ok, "耗尽后 Assemble 被拦");
+
+    // Finalize 必须仍然可用，否则一个正常跑完搜索的 Solver 交不出答案，
+    // 而它会看起来像「K2 失败」，实际是预算被搜索吃光了。
+    //
+    // 断言要落在 Finalize 的**实际结果**上。这里曾经写过
+    // `violations.empty() || contract_satisfied || !contract_satisfied`，
+    // 那是 A || !A 的恒真式，永远通过，等于没有断言。
+    k::Solution sol;
+    sol.answer.text = "";
+    const auto fin = rt3.Finalize(sol);
+    Expect(!small.finalization_exhausted(), "预留预算仍有余量");
+    // 空 text 且零 claim：覆盖率 1.0（无可覆盖内容），
+    // 六条检查都应通过，因此 contract_satisfied 必须为真。
+    Expect(fin.contract_satisfied,
+           "耗尽后 Finalize 仍能执行并给出判定（不被预算拦截）");
+    Expect(fin.text_coverage == 1.0, "空 text 的覆盖率为 1.0");
+    Expect(fin.violations.empty(), "空答案无违规项");
+
+    // 反向：耗尽后 Finalize 仍能挡住不合规的答案，
+    // 说明它不是「预算不足就一律放行」。
+    k::Solution bad;
+    bad.answer.text = "无证书支撑的自由叙述";
+    const auto fin2 = rt3.Finalize(bad);
+    Expect(!fin2.contract_satisfied && !fin2.claims_cover_text,
+           "耗尽后 Finalize 仍然挡住零 claim 的自由文本");
+  }
+
   std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败",
               g_failures);
   return g_failures == 0 ? 0 : 1;

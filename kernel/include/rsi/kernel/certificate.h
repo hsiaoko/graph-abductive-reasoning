@@ -24,6 +24,18 @@
 
 namespace rsi::kernel {
 
+// 上一次公开操作实际消耗的量，供 KernelRuntime 按账本分量计费。
+//
+// 为什么由 store 报而不是让调用方估：调用方看不到内部做了多少次求值与
+// 遍历，估算就会与实际不符，而 Gate C 的归因守恒检查要求的正是
+// 「账本上记的量 == 实际做的量」。GARAgent 那次把 HDC encode 记进
+// generation_wall 而非 score_wall 的误诊就是归因错位的后果。
+struct StoreCost {
+  std::size_t predicate_checks = 0;  // VerifyGrounding 求值的原子数
+  std::size_t closure_nodes = 0;     // CollectClosure 访问的闭包节点数
+  std::size_t replays = 0;           // Replay 次数
+};
+
 // 一个证书节点。
 struct CertificateNode {
   CertificateRef ref;
@@ -87,6 +99,11 @@ class CertificateStore {
   const CertificateNode* Find(CertificateRef ref) const;
   std::size_t size() const noexcept { return nodes_.size(); }
 
+  // 上一次公开操作（Certify / AssembleChain / Replay）的成本。
+  // 每次公开操作开头清零，因此它总是「最近一次」而不是累计值。
+  // 累计值在账本里，这里要的是单次操作的量。
+  const StoreCost& last_cost() const noexcept { return last_cost_; }
+
   // 按存储的 grounding 在当前图上重新核对全部正边原子。
   //
   // 这是 replay 的最小形式：它验证「这条证书声称的匹配在当前图版本上仍然成立」。
@@ -128,6 +145,11 @@ class CertificateStore {
 
   std::int64_t next_id_ = 0;
   std::int64_t next_order_ = 0;
+
+  // mutable：AssembleChain 与 Replay 是 const 方法，但计费量必须能报出去。
+  // 它不影响操作结果，因此不破坏 const 的语义（与 CpuMatchQuery 的
+  // last_expansions_ 同一处理方式）。
+  mutable StoreCost last_cost_;
 };
 
 }  // namespace rsi::kernel

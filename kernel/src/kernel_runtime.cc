@@ -146,6 +146,28 @@ const StateView& KernelRuntime::state() const noexcept {
   return *state_impl_;
 }
 
+namespace {
+
+// 预算耗尽时的前置拦截。
+//
+// 这是终止性的**执行点**，不是记账。只记账不拦截的话，
+// 「运行时看门狗会中断 Solver」就只是一句说法：Solver 可以继续调用
+// Kernel，而 Kernel 会继续干活并把费用记在已经为 0 的账上。
+// 拦在这里之后，预算一旦耗尽，任何昂贵操作都立即返回失败，
+// Solver 除了 Finalize（走预留 B_s）之外无事可做，循环必然收敛。
+//
+// Finalize 刻意不拦：论文要求预留 B_s 保证搜索预算耗尽后仍能完成定稿，
+// 拦住它会让一个正常跑完搜索的 Solver 交不出答案。
+bool BudgetExhausted(const Ledger* ledger, std::string* reason) {
+  if (ledger != nullptr && ledger->search_budget_exhausted()) {
+    *reason = "搜索预算已耗尽";
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 GroundingResult KernelRuntime::Ground(const Motif& motif) {
   GroundingResult out;
   ++ground_calls_;
@@ -158,6 +180,7 @@ GroundingResult KernelRuntime::Ground(const Motif& motif) {
   if (deps_.graph == nullptr || deps_.certificates == nullptr) {
     return fail("KernelRuntime 依赖未装配");
   }
+  if (BudgetExhausted(deps_.ledger, &out.reason)) return fail(out.reason);
 
   const Pattern& pattern = motif.rule.pattern;
   if (pattern.root_var < 0 ||
@@ -180,6 +203,18 @@ GroundingResult KernelRuntime::Ground(const Motif& motif) {
   if (enumerated.status == MatchStatus::kUnevaluable) {
     return fail("模式含不可求值的谓词（ML 谓词未注册 / 属性列未声明 / "
                 "类别属性上用序比较 / 常量无法解析）");
+  }
+
+  // 计费按实际工作量，不按调用次数。
+  //
+  // Ground 是整个系统里最贵的操作（在 491K 顶点的图上做 rooted 枚举），
+  // 而它此前完全不计费——一个 Solver 可以无限次调用它，预算永不递减，
+  // 论文的终止性保证当场失效。这是接线之前最严重的一个洞。
+  if (deps_.ledger != nullptr) {
+    deps_.ledger->Charge(CostComponent::kGraphOp,
+                         static_cast<double>(enumerated.expansions));
+    deps_.ledger->Charge(CostComponent::kPredicateEval,
+                         static_cast<double>(enumerated.predicate_checks));
   }
 
   out.applications.reserve(enumerated.hits.size());
@@ -215,6 +250,11 @@ CheckResult KernelRuntime::Check(const Objection& objection) {
   CheckResult out;
   ++check_calls_;
 
+  if (BudgetExhausted(deps_.ledger, &out.reason)) {
+    out.ok = false;
+    return out;
+  }
+
   // 统一契约：objection.assertion 里的原子是**若全部成立则该 objection 成立**
   // 的条件。这样 Kernel 不需要为五种 objection 各写一套语义，
   // 而 Challenge Agent 构造 objection 时已经把「什么算反驳」编码进了断言。
@@ -248,6 +288,18 @@ CheckResult KernelRuntime::Check(const Objection& objection) {
 
   bool all_true = true;
   for (const Atom& atom : objection.assertion) {
+    // 按原子的种类分别计费：边原子的成本是图查找（kGraphOp），
+    // 属性原子的成本是取值加比较（kPredicateEval）。
+    // 混成一个分量会让 Gate C 的归因守恒检查失去意义——
+    // 那正是 GARAgent 把 HDC encode 记进 generation_wall 而非 score_wall
+    // 导致一次误诊并回退一个方向的同类问题。
+    if (deps_.ledger != nullptr) {
+      const bool is_edge =
+          std::get_if<EdgePredicate>(&atom.body) != nullptr;
+      deps_.ledger->Charge(is_edge ? CostComponent::kGraphOp
+                                   : CostComponent::kPredicateEval,
+                           1.0);
+    }
     AtomTruth truth = AtomTruth::kUnknown;
     if (!EvalAtom(*deps_.graph, atom, objection.binding, &truth)) {
       out.ok = true;
@@ -284,13 +336,39 @@ CheckResult KernelRuntime::Check(const Objection& objection) {
 }
 
 CertifyResult KernelRuntime::Certify(const CertifyRequest& request) {
-  return deps_.certificates->Certify(request);
+  std::string reason;
+  if (BudgetExhausted(deps_.ledger, &reason)) {
+    CertifyResult blocked;
+    blocked.ok = false;
+    blocked.reason = reason;
+    return blocked;
+  }
+  CertifyResult result = deps_.certificates->Certify(request);
+  if (deps_.ledger != nullptr) {
+    deps_.ledger->Charge(
+        CostComponent::kPredicateEval,
+        static_cast<double>(deps_.certificates->last_cost().predicate_checks));
+  }
+  return result;
 }
 
 AssembleResult KernelRuntime::Assemble(const Chain& chain) {
   AssembleResult out;
   std::string reason;
-  if (deps_.certificates->AssembleChain(chain, &reason)) {
+  if (BudgetExhausted(deps_.ledger, &reason)) {
+    out.ok = false;
+    out.reason = reason;
+    return out;
+  }
+  const bool assembled = deps_.certificates->AssembleChain(chain, &reason);
+  // 按闭包节点数计费而不是按 chain.steps.size()：一条链引用一个深依赖的
+  // 证书与引用一个叶证书，steps 数相同而实际检查量差很多。
+  if (deps_.ledger != nullptr) {
+    deps_.ledger->Charge(
+        CostComponent::kCertificate,
+        static_cast<double>(deps_.certificates->last_cost().closure_nodes));
+  }
+  if (assembled) {
     out.ok = true;
     out.state = ApplicationState::kCertified;
     // 链级证书复用最后一个 step 的 ref 作为链的标识。
@@ -325,6 +403,14 @@ FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
   FinalizeResult out;
   auto violate = [&out](const std::string& msg) {
     out.violations.push_back(msg);
+  };
+
+  // 定稿从预留预算 B_s 扣，不从搜索预算扣，且**不做预算拦截**。
+  // 论文要求预留保证搜索预算耗尽后仍付得起 finalization 与 synthesis；
+  // 若在这里拦截，一个正常跑完搜索的 Solver 就交不出答案，
+  // 而它会看起来像「K2 失败」，实际是预算被搜索吃光了。
+  auto charge_final = [this](CostComponent c, double amount) {
+    if (deps_.ledger != nullptr) deps_.ledger->ChargeFinalization(c, amount);
   };
 
   // --- 1. Claims(a) ⊆ Facts(C) ---
@@ -394,13 +480,21 @@ FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
     std::string reason;
     for (const Chain& chain : solution.certified_chains) {
       for (const CertificateRef step : chain.steps) {
-        if (!deps_.certificates->Replay(step, &reason)) {
+        const bool replayed = deps_.certificates->Replay(step, &reason);
+        charge_final(CostComponent::kPredicateEval,
+                     static_cast<double>(
+                         deps_.certificates->last_cost().predicate_checks));
+        charge_final(CostComponent::kCertificate, 1.0);
+        if (!replayed) {
           out.replayable = false;
           violate("证书重放失败：" + reason);
         }
       }
     }
   }
+  // 每条断言的证书查找也要计费，否则「引用大量证书」这个成本是免费的。
+  charge_final(CostComponent::kCertificate,
+               static_cast<double>(solution.answer.claims.size()));
 
   // --- 6. 文本覆盖率 ---
   // 前五条都只约束已注册的 claim，因此注册零条 claim 就能让它们平凡通过，
