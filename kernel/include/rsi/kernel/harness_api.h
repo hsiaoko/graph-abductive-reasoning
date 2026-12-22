@@ -94,6 +94,20 @@ struct Instance {
   std::vector<Rule> statistical_rules;  // 已挖掘的 statistical GAR
   std::vector<std::string> validated_facts;  // Γ₀
 
+  // 被掩掉的事实（论文 §3.3 的 F）。E_O = 图中的边 − 本集合。
+  //
+  // 与 validated_facts **可以同时包含同一条事实**，这不是矛盾：
+  // Γ₀ 说「这条事实为真、是被解释的对象」，掩码说「它不能当自己的证据」。
+  // FinReflectKG 全部 300 个已解析案例都是这个形态——掩码的那条边正是
+  // goal condition 本身（例如 discloses(CSCO, APJC Revenue)），
+  // 即 golden 路径的最后一跳。若不掩掉它，Solver 可以拿结论当叶前提，
+  // 一步「解释」出目标，K2 全过而 K1 满分，测的是查表不是溯因。
+  //
+  // 标识必须用 EdgeFactId 生成，与 CertificateStore 的校验同源。
+  // 本字段属 golden 侧（它由 golden 路径的 provenance 推出），
+  // 因此放在 harness_api.h 而不是 solver_api.h：Solver 不得看见它。
+  std::vector<std::string> masked_facts;
+
   // --- ML 谓词注册表 ---
   std::vector<SchemaView::MlEntry> ml_registry;
 
@@ -235,6 +249,15 @@ struct K1Components {
   //
   // 派生路径：Chain::retained_motifs[*].theta 给出路径顶点的 VertexId，
   // Chain::target_anchor 给出终点。与 golden_path.entities 的 vertex 比对。
+  // 这一案**能不能评分**。false 表示没有 golden（被 loader 排除的案），
+  // 此时下面所有分量都是 0，但这个 0 与「有 golden 且一分未得」含义完全不同。
+  //
+  // 必须有这个标志：ComposeFitness 对不可评分的案要返回 nullopt，
+  // 而调用方不得用 value_or 把 nullopt 降级成 0 分——那会让
+  // 「跑挂了的 Solver」与「真的做得差的 Solver」在数据上不可区分。
+  // 只看分量是否全 0 来推断也不行：一个全错的 Solver 同样全 0。
+  bool has_golden = false;
+
   double entity_coverage = 0.0;  // 命中槽数 / 该案 entities.size()
   std::size_t entity_slots_total = 0;    // 变长，实测为 3 或 4
   std::size_t entity_slots_matched = 0;
@@ -307,9 +330,18 @@ struct RunResult {
 
   K1Components k1;
 
-  // 实际成本，逐分量。用于 Gate C 归因守恒检查：
-  //   |Σ分量 − 总 wall| / 总 wall ≤ 5%
+  // 实际成本，逐分量。**只含搜索预算 (B − B_s) 的消耗。**
+  // 用于 Gate C 归因守恒检查：|Σ分量 − 总 wall| / 总 wall ≤ 5%
+  // （该检查必须把 spent 与 reserve_spent 一起求和，只取 spent 会系统性
+  //   少算定稿与合成的开销，于是守恒检查永远失败或永远被忽略）。
   double spent[kCostComponentCount] = {0.0};
+  // 预留预算 B_s 的消耗，即定稿与合成的开销，逐分量。
+  //
+  // 必须与 spent 分开存、但**一起进 fitness 的 cost 键**：
+  // 若 cost 只算 spent，Improver 提升 fitness 最便宜的路径就是把工作挪到
+  // 定稿阶段——那里扣 B_s，cost 键看不见，分数白拿。
+  // 分开存是为了诊断时仍能看出成本花在搜索还是定稿。
+  double reserve_spent[kCostComponentCount] = {0.0};
   double total_wall_ms = 0.0;
 
   // 内部度量的实际取值。unknown 用 Score 表达，不会被压成 0。

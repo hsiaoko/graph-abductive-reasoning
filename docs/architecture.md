@@ -735,6 +735,52 @@ A 的三个真实好处（A′ 全部保留）：Kernel 直吃 MatrixGraph 的 C
 - **MatrixGraph 构建前置：已解决**，见 §15.2 ③ 的更正块。要点是无需 sudo、用 g++-13 而非 README 要求的 g++-14、`CUDA_ARCHITECTURES=86`。
 - **Kernel 匹配层要不要 CPU 后端**：`GARDeduce` 是 GPU-only（`core/task/` 下所有 deduce 文件都在 `gpu_task/`，无 CPU 实现）。CPU 侧的等价物是 `gar::reason::ChaseEngine`，但它在 **GARAgent 里**，不在 MatrixGraph 里。合成小图上 GPU 启动开销可能占主导，且无 GPU 时无法跑测试。三个选项：(a) 只走 GPU，测试也用 GPU；(b) 自己写一个 CPU 匹配后端（`MatchQuery` 是接口，后端可插拔，符合你「并行后端可插拔、切换后端不改算法代码」的原则）；(c) 依赖 GARAgent 的 ChaseEngine（需你确认能否把它当依赖引用，架构只说了不改它的源码）。**我按 (b) 推进**，理由是它不引入外部仓库依赖，且小图与单元测试本来就该能在 CPU 上跑；若日后 profiling 显示 CPU 后端是瓶颈再加 GPU 路径。
 
+### 15.5 harness 建成与第一个真实基线（2026-12-22）
+
+harness 此前只有 `harness_api.h` 里的纯虚接口，没有任何实现，因此
+K1/K2 从未在真实数据上跑过。本轮补齐：`IrInstanceLoader`（case IR + 共享
+一份图 IR → `Instance`）、`DefaultHarness`（`RunOnce` / `ComposeFitness`）、
+`LoaderRegistry`、`tools/run_cases.cc`（driver）。555 案 3.1 秒。
+
+**第一个基线**（手写 v0 + `--offline` 单条模板）：
+
+| 口径 | n | entity_coverage | path_f1 |
+|---|---|---|---|
+| 全部可评分案 | 300 | 0.3786 | 0.1380 |
+| 仅产出了链的案 | 159 | 0.7144 | 0.2604 |
+
+完整记录、分层结果与复现命令见 `eval/baselines/v0_offline_2026-12-22.md`。
+两个必须随结果一起报的事实：**141/300 案产出空答案**（空答案平凡通过 K2
+全部六条检查，所以「K2 通过 300 案」是误导说法），以及
+`matches_reference_path = 0/300`、`budget_exhausted = 0/300`
+（预算从未成为约束，低分来自假设不够而不是预算不够）。
+
+建 harness 的过程中发现三个会让**分数本身**不可信的缺陷，均已修并做了
+负向验证（注入缺陷 → 具体断言 FAIL，不是编译失败）：
+
+1. `DeriveFromChains` 只取 motif 的 head、丢掉全部前件。head 就是
+   Observation 白送给 Solver 的目标事实（FinReflectKG 里它同时是被掩掉的
+   那条边，实测 300/300），所以只比 head 等于在测「有没有把已知结论复述
+   一遍」，且 path_recall 被钉在 1/h（h = golden 跳数）。修复后 mean
+   path_f1 **下降**——这是正确的：修复前指标对 v0 的过生成完全失明
+   （多条竞争机制的 head 全同，去重成 1 个三元组）。
+   旧 k1_test 抓不到它，因为每个 motif 只有一个原子且 head 与前件同边，
+   两种实现结果相同。
+2. fitness 的 cost 键漏算预留预算 B_s（`ExportSpent` 只导搜索预算）。
+   于是「把工作挪到定稿阶段」是免费的改进。修复后基线 mean cost
+   23.5 → 38.2（+62%）。
+3. `RunOnce` 差点按 `Solver::Run` 的返回值算 K1。返回值与 Finalize 的入参
+   是两个独立通道，Solver 可以 `Finalize(A)` 过 K2 然后 `return B`。
+   改为只评 `KernelRuntime::finalized_solution()`，两者不一致即判契约不成立。
+   第 3 条是**新增的 Kernel 行为**：`KernelRuntime` 现在记录被定稿的那份
+   Solution 与 `finalize_calls()`，「从未调 Finalize」与「交了空答案」
+   由此可区分——此前两者在输出上完全一样。
+
+`Instance` 补了 `masked_facts` 字段（此前 `CaseIr` 有、`Instance` 没有，
+`CertificateStore` 无从构造），`K1Components` 补了 `has_golden`
+（k1.h 与 k1.cc 的注释都引用了它，但字段根本不存在；
+`ComposeFitness` 需要它来区分「不可评分」与「得了 0 分」）。
+
 ---
 
 ## 16. 文档状态
@@ -748,4 +794,10 @@ A 的三个真实好处（A′ 全部保留）：Kernel 直吃 MatrixGraph 的 C
 | `docs/rsi-pattern-dgm.md` | DGM 代码级模式拆解，有效（本项目多处参考其 patch 链 / 闸门顺序 / archive 策略） |
 | `docs/rsi-design.md` | **已废弃**：§3–§7 瞄的是演化 GARAgent 的策略分配器，与项目定位不符。§8 的深度协议方法论仍有参考价值 |
 
-代码状态：`kernel/include/rsi/kernel/*.h`（五个头文件，冻结表面，全部为声明）+ `kernel/tests/solver_contract_probe.cc`（编译期契约检查）。实现尚未开始，见 `docs/kernel-api.md` §6。
+代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
+端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
+契约 pin 为 `scripts/check_kernel_contract.sh`（21 项检查 / 575 条断言，全绿）。
+尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
+（唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
+kControl/kRival objection、Ground/Check 的成本归因细化、
+Solver 动态库化（当前 v0 是进程内构造）。

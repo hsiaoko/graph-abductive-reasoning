@@ -45,6 +45,13 @@ class SolverV0 final : public rsi::kernel::SolverBase {
   struct Trace {
     std::size_t templates_proposed = 0;
     std::size_t ground_calls = 0;
+    // head 的绑定成功从 Observation::facts 里读出来的次数。
+    //
+    // 与 ground_calls 的差值就是「退回把 root_var 绑到 anchor」的次数。
+    // 这个计数必须能看见：绑错位置会让 Ground 产出 0 个应用，
+    // 而 0 个应用与「图里确实没有匹配」在其余计数上完全一样，
+    // 且空 Solution 平凡通过 K2，整条链路看起来是通的。
+    std::size_t head_bound_from_facts = 0;
     std::size_t applications_grounded = 0;
     std::size_t applications_locally_checked = 0;
     std::size_t certify_calls = 0;

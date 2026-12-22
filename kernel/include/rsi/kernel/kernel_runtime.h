@@ -73,6 +73,36 @@ class KernelRuntime final : public SolverApi {
   // 也是诊断「一次局部反驳的代价被放大到多大」的量。
   std::size_t last_invalidated() const noexcept { return last_invalidated_; }
 
+  // --- 供 harness 读取的运行记录 -----------------------------------------
+  //
+  // 这些量 Solver 自己也能从各调用的返回值拿到，此处只是让 harness
+  // 能填 RunResult（guidance 统计、ground/check 次数）。
+  std::size_t ground_calls() const noexcept { return ground_calls_; }
+  std::size_t check_calls() const noexcept { return check_calls_; }
+  std::size_t guidance_calls() const noexcept { return guidance_calls_; }
+  std::size_t guidance_fallbacks() const noexcept { return guidance_fallbacks_; }
+  std::size_t guidance_rejected() const noexcept { return guidance_rejected_; }
+
+  // Solver 到底调没调 Finalize、调了几次。
+  //
+  // 调 0 次是硬故障而不是「答案为空」：K2 从未执行，此时任何 K1 分数
+  // 都建立在未经契约检查的产物上。harness 必须能区分这两种情况。
+  std::size_t finalize_calls() const noexcept { return finalize_calls_; }
+  const FinalizeResult& last_finalize() const noexcept { return last_finalize_; }
+
+  // **被 Finalize 检查过的那份 Solution**，不是 Solver::Run 返回的那份。
+  //
+  // 为什么必须存这一份：Run 的返回值与 Finalize 的入参是两个独立的通道，
+  // Solver 完全可以 Finalize(A) 通过 K2、然后 return B，
+  // 于是 harness 在 B 上算 K1，而 K2 检查的是 A。
+  // 两者在数据上无法区分，B 还能是任意未经检查的文本。
+  // 评分只认 finalized_solution()，这条路径在构造上就封死了。
+  // finalized_ 为假时本引用指向一个默认构造的空 Solution，
+  // 调用方必须先查 finalize_calls()。
+  const Solution& finalized_solution() const noexcept {
+    return finalized_solution_;
+  }
+
  private:
   class SchemaImpl;
   class StateImpl;
@@ -88,6 +118,9 @@ class KernelRuntime final : public SolverApi {
   std::size_t guidance_rejected_ = 0;
   std::size_t next_application_id_ = 0;
   std::size_t last_invalidated_ = 0;
+  std::size_t finalize_calls_ = 0;
+  FinalizeResult last_finalize_;
+  Solution finalized_solution_;
 };
 
 }  // namespace rsi::kernel

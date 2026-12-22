@@ -1,0 +1,8 @@
+# guidance cache，由 tools/propose_templates.py 生成
+VERSION	1
+TEMPLATE	baseline_1	discloses	0	proposed
+VAR	baseline_1	0	x0	ORG
+VAR	baseline_1	1	x1	FIN_METRIC
+VAR	baseline_1	2	x2	PERSON
+ATOM	baseline_1	0	edge	2	0	has_stake_in			
+HEAD	baseline_1	edge	0	1	discloses

@@ -22,13 +22,36 @@ DerivedAnswer DeriveFromChains(const Solution& solution,
         (void)var;
         vertices.insert(id);
       }
-      // 规则的 head 若是边谓词，则该证书断言了一个三元组。
+      // 该证书断言的三元组 = head + 所有**正**边前件，都在 grounding 下求值。
+      //
+      // 只取 head 会丢掉机制，而机制正是溯因推理的答案。head 就是
+      // Observation 交给 Solver 的目标事实本身（FinReflectKG 里它同时是
+      // 被掩掉的那条边，实测 300/300），所以只比 head 等于在测
+      // 「有没有把已知结论复述一遍」，那部分分数是白送的。
+      //
+      // 更要紧的是它给 path_recall 装了系统性天花板：h 跳 golden 路径下，
+      // 单 motif 链最多贡献 1 个三元组，recall ≤ 1/h。实测 2-hop 184 案、
+      // 3-hop 116 案，于是 mean path_f1 的上限由 hop 分布决定，
+      // 而不是由 Solver 质量决定——两个变体的分数差可能只来自
+      // 它们碰巧被分到了哪些案。
+      //
+      // 取正前件、不取负前件：negated 的边原子断言的是该边**不**成立，
+      // 把它当派生三元组会凭空造出一条图里没有的边，反而抬高 precision。
+      const auto add_edge = [&](const EdgePredicate& e) {
+        const auto src = node->grounding.Lookup(e.var_src);
+        const auto dst = node->grounding.Lookup(e.var_dst);
+        if (src.has_value() && dst.has_value()) {
+          triples.emplace(*src, e.label, *dst);
+        }
+      };
       if (const auto* e =
               std::get_if<EdgePredicate>(&node->motif.rule.head.body)) {
-        const auto src = node->grounding.Lookup(e->var_src);
-        const auto dst = node->grounding.Lookup(e->var_dst);
-        if (src.has_value() && dst.has_value()) {
-          triples.emplace(*src, e->label, *dst);
+        add_edge(*e);
+      }
+      for (const Atom& atom : node->motif.rule.pattern.antecedent) {
+        if (atom.negated) continue;
+        if (const auto* e = std::get_if<EdgePredicate>(&atom.body)) {
+          add_edge(*e);
         }
       }
     }
@@ -57,8 +80,12 @@ K1Components ComputeK1(const K1Inputs& inputs) {
   const Instance& instance = *inputs.instance;
   if (instance.golden_path.entities.empty() &&
       instance.golden_path.nodes.empty()) {
-    return k1;  // 被排除的案没有 golden
+    return k1;  // 被排除的案没有 golden，has_golden 保持 false
   }
+  // 走到这里说明这一案可评分。has_golden 必须在**任何分量计算之前**置真：
+  // 一个有 golden 但全错的 Solver 会得到全 0 的分量，
+  // 与「没有 golden」的全 0 只能靠这个标志区分。
+  k1.has_golden = true;
 
   const DerivedAnswer derived =
       DeriveFromChains(*inputs.solution, *inputs.certificates);

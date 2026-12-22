@@ -5,8 +5,10 @@
 //      （这是「演化不能靠把答案写长来提分」那条保证的可执行形式）
 //   2. 被撤销的证书不贡献答案内容
 //   3. CompareFitness 是严格字典序，低位不能在高位接近时翻盘
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "rsi/kernel/certificate.h"
@@ -240,11 +242,128 @@ int main() {
            "链里有一步不再 certified → 该 anchor 不算被解释");
   }
 
+  // --- 多原子 motif：派生三元组必须含前件，不能只含 head ----------------
+  //
+  // 上面所有用例的 motif 都是「单原子且 head 与前件是同一条边」，
+  // 于是「只取 head」与「取 head + 全部正前件」两种实现给出相同结果，
+  // 缺陷测不出来。本用例用一个 head ≠ 前件的 motif 把两者分开。
+  //
+  // 只取 head 的后果不是抽象的：head 就是 Observation 白送给 Solver 的
+  // 目标事实（FinReflectKG 里它同时是被掩掉的那条边），
+  // 于是 path_recall 被钉在 1/h（h = golden 跳数），
+  // 实测真实数据上每案都是 precision=1.000 / recall=0.500，
+  // 分数上限由 hop 分布决定而不是由 Solver 质量决定。
+  {
+    k::CertificateStore store2(w.graph, w.masked, w.graph.graph_version());
+
+    // discloses(x0,x1) ← has_stake_in(x2,x0)
+    k::Motif m;
+    m.rule.pattern.query_vars = {S("x0"), S("x1"), S("x2")};
+    m.rule.pattern.var_types = {w.org, w.fin, w.person};
+    m.rule.pattern.root_var = 0;
+    k::Atom prem;
+    prem.body = k::EdgePredicate{2, 0, w.stake};  // has_stake_in(x2, x0)
+    m.rule.pattern.antecedent = {prem};
+    m.rule.head.body = k::EdgePredicate{0, 1, w.discloses};
+    m.rule.reading = k::Reading::kProposed;
+    m.rule.template_id = "stake_explains_discloses";
+
+    k::Binding grounding;
+    grounding.entries = {{0, 1}, {1, 2}, {2, 0}};  // x0=ORG1, x1=FIN2, x2=PERSON0
+    store2.RegisterGroundedApplication("b1", m, grounding);
+    k::CertifyRequest req;
+    req.application_id = "b1";
+    req.motif = m;
+    req.grounding = grounding;
+    req.target_anchor = 0;
+    req.leaf_premises = {w.ef_stake_01};
+    const auto cert = store2.Certify(req);
+    Expect(cert.ok && cert.state == k::ApplicationState::kCertified,
+           "多原子 motif 拿到证书");
+
+    k::Chain c2;
+    c2.target_anchor = 0;
+    c2.steps = {cert.certificate};
+    c2.retained_motifs = {m};
+    k::Solution s2;
+    s2.certified_chains = {c2};
+
+    k::K1Inputs in5;
+    in5.solution = &s2;
+    in5.instance = &instance;  // golden = 0 --stake--> 1 --discloses--> 2
+    in5.certificates = &store2;
+    const k::K1Components r = k::ComputeK1(in5);
+
+    // 只取 head 时这里是 precision 1.0 / recall 0.5 / f1 0.667。
+    ExpectClose(r.path_precision, 1.0, "单条链的 2 个派生三元组都在 golden 里");
+    ExpectClose(r.path_recall, 1.0,
+                "前件三元组也被计入，故 golden 的 2 个三元组全覆盖"
+                "（只取 head 会停在 0.5）");
+    ExpectClose(r.path_f1, 1.0, "path F1 = 1.0");
+    Expect(r.matches_reference_path, "单条多原子链即可复现参考路径");
+    ExpectClose(r.entity_coverage, 1.0, "三个槽全命中");
+
+    const k::DerivedAnswer d = k::DeriveFromChains(s2, store2);
+    Expect(d.triples.size() == 2, "派生出 2 个三元组（head + 前件），不是 1 个");
+    Expect(std::find(d.triples.begin(), d.triples.end(),
+                     std::make_tuple(k::VertexId{0}, w.stake, k::VertexId{1})) !=
+               d.triples.end(),
+           "派生集含**前件**三元组 (0, has_stake_in, 1)");
+  }
+
+  // --- 负前件不得计入派生三元组 -----------------------------------------
+  //
+  // negated 的边原子断言该边**不**成立。把它当派生三元组会凭空造出
+  // 一条图里没有的边，而那条边若恰好在 golden 里，precision 与 recall
+  // 会一起虚高——凭空造的边居然加分。
+  {
+    k::CertificateStore store3(w.graph, w.masked, w.graph.graph_version());
+    k::Motif m;
+    m.rule.pattern.query_vars = {S("x0"), S("x1")};
+    m.rule.pattern.var_types = {w.org, w.fin};
+    m.rule.pattern.root_var = 0;
+    k::Atom neg;
+    neg.negated = true;
+    neg.body = k::EdgePredicate{0, 1, w.stake};  // ¬has_stake_in(x0,x1)
+    m.rule.pattern.antecedent = {neg};
+    m.rule.head.body = k::EdgePredicate{0, 1, w.discloses};
+    m.rule.reading = k::Reading::kProposed;
+
+    k::Binding grounding;
+    grounding.entries = {{0, 1}, {1, 2}};
+    store3.RegisterGroundedApplication("c1", m, grounding);
+    k::CertifyRequest req;
+    req.application_id = "c1";
+    req.motif = m;
+    req.grounding = grounding;
+    req.target_anchor = 0;
+    // 无正前件 → 无叶前提。
+    const auto cert = store3.Certify(req);
+    if (cert.ok && cert.state == k::ApplicationState::kCertified) {
+      k::Chain c3;
+      c3.target_anchor = 0;
+      c3.steps = {cert.certificate};
+      c3.retained_motifs = {m};
+      k::Solution s3;
+      s3.certified_chains = {c3};
+      const k::DerivedAnswer d = k::DeriveFromChains(s3, store3);
+      Expect(d.triples.size() == 1,
+             "只有 head 计入；负前件不产生派生三元组");
+      Expect(std::find(d.triples.begin(), d.triples.end(),
+                       std::make_tuple(k::VertexId{1}, w.stake,
+                                       k::VertexId{2})) == d.triples.end(),
+             "被否定的那条边没有出现在派生集里");
+    } else {
+      Expect(false, "无正前件的 motif 应当可以认证（本用例的前提不成立）");
+    }
+  }
+
   // --- 空输入 ------------------------------------------------------------
   {
     const k::K1Components none = k::ComputeK1(k::K1Inputs{});
     Expect(none.entity_coverage == 0.0 && none.path_f1 == 0.0,
            "空输入返回全 0 而不是崩溃");
+    Expect(!none.has_golden, "空输入的 has_golden 为假");
 
     k::Instance no_golden;
     no_golden.observation.anchors = {0};
@@ -255,6 +374,11 @@ int main() {
     const k::K1Components r = k::ComputeK1(in4);
     Expect(r.entity_slots_total == 0 && r.entity_coverage == 0.0,
            "无 golden 的案返回 0（调用方据此判断不可评分）");
+    // has_golden 是「全 0」与「有 golden 但一分未得」的唯一区分依据：
+    // 只看分量是否全 0 推断不出来，因为一个全错的 Solver 同样全 0。
+    Expect(!r.has_golden, "无 golden 时 has_golden 为假");
+    Expect(inputs.instance != nullptr && k::ComputeK1(inputs).has_golden,
+           "有 golden 时 has_golden 为真");
   }
 
   // --- CompareFitness 的严格字典序 --------------------------------------

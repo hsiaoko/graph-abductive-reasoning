@@ -64,9 +64,47 @@ k::Solution SolverV0::Run(k::SolverApi& api,
       k::Motif motif;
       motif.rule = rule;
       motif.goal_condition = observation.goal_condition;
+
+      // 从 Observation::facts 里读出 head 的**完整**绑定，
+      // 而不是只把 root_var 绑到 anchor。
+      //
+      // 只绑 root_var → anchor 在真实数据上产出空 Solution：
+      // FinReflectKG 的 anchor 是 golden 路径的末节点（实测 300/300），
+      // 也就是 goal condition 的**宾语**，而模板 head 的 root_var 是主语位。
+      // 于是把 APJC Revenue（FIN_METRIC）绑到声明为 ORG 的 x0 上，
+      // Ground 的类型检查把全部匹配刷掉，产出 0 个应用。
+      // 而空 Solution 平凡通过 K2 的全部六条检查，
+      // 所以这个错在输出上长得跟「跑通了但没找到解释」一模一样。
+      //
+      // facts 里给的正是目标事实本身（EdgeFactId 形式），
+      // 标签与 head 相同的那条直接给出两个变元的绑定。
+      const auto* head = std::get_if<k::EdgePredicate>(&rule.head.body);
+      if (head != nullptr) {
+        for (const std::string& fact : observation.facts) {
+          k::VertexId src = k::kInvalidVertex;
+          k::VertexId dst = k::kInvalidVertex;
+          k::SymbolId label = k::kInvalidSymbol;
+          if (!k::ParseEdgeFactId(fact, &src, &label, &dst)) continue;
+          if (label != head->label) continue;
+          // Binds 判重：同一个变量绑两个值会让 Ground 的 θ 自相矛盾，
+          // 而这种矛盾在枚举里表现为静默的零匹配，不是错误。
+          if (!motif.theta.Binds(head->var_src)) {
+            motif.theta.entries.emplace_back(head->var_src, src);
+          }
+          if (!motif.theta.Binds(head->var_dst)) {
+            motif.theta.entries.emplace_back(head->var_dst, dst);
+          }
+        }
+        if (motif.theta.Binds(head->var_src) || motif.theta.Binds(head->var_dst)) {
+          ++trace_.head_bound_from_facts;
+        }
+      }
+      // 观察事实里读不出绑定时退回「根绑到 anchor」。
       // Ground 要求根已绑定（论文的 A(μ) 是与 θ 一致的完整 grounding 集合，
-      // 而枚举必须从确定的根出发）。
-      motif.theta.entries.emplace_back(root_var, anchor);
+      // 而枚举必须从确定的根出发），否则没有起点。
+      if (!motif.theta.Binds(root_var)) {
+        motif.theta.entries.emplace_back(root_var, anchor);
+      }
 
       const k::GroundingResult grounded = api.Ground(motif);
       ++trace_.ground_calls;

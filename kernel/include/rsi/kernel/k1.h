@@ -8,12 +8,13 @@
 // 走向「把答案写长」。从链派生与文本长度无关，且天然满足 K2 的
 // Claims(a) ⊆ Facts(C)。
 //
-// 二、narrative_token_f1 的归一化必须与
-// GraphRAG/src/graphrag/evaluation/metrics.py 的 normalize_answer
-// **逐字一致**，否则与既有基线（555 案 mean = 0.1942）不可比。
-// 该文件是 Python，这里是 C++，两份实现必然漂移，因此有一个跨语言
-// 核对脚本（tools/verify_token_f1.py）在同一批真实预测上比对两侧的
-// 逐案 F1，容差 1e-12。
+// 二、narrative_token_f1 **不在这里实现**，只在 Python 侧算。
+// 它必须与 GraphRAG/src/graphrag/evaluation/metrics.py 的 normalize_answer
+// 逐字一致才与既有基线（555 案 mean = 0.1942）可比，而 Python 正则的 \w
+// 是 Unicode 感知的，C++ 精确复刻需要 UTF-8 解码加 Unicode 类别表，
+// 为一个只报告、不进 fitness 的指标付这个代价不值得（详见下方注释块）。
+// eval/answer_metrics.py 是原件的逐字复制品，
+// tools/verify_answer_metrics.py 在同一批真实预测上逐案比对两者，容差 1e-12。
 #ifndef RSI_KERNEL_K1_H_
 #define RSI_KERNEL_K1_H_
 

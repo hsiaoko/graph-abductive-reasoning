@@ -129,6 +129,8 @@ bool ReadGraphIrFormat(const std::string& dir, GraphIrFormat* format,
 
 bool LoadGraphIr(const std::string& dir, GraphIr* out, std::string* error) {
   if (out == nullptr || error == nullptr) return false;
+  // 在任何可能失败的路径之前记下出处，失败时调用方也能说出读的是哪个目录。
+  out->source_dir = dir;
   auto fail = [error](const std::string& msg) {
     *error = msg;
     return false;

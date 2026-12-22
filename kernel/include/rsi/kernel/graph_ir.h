@@ -46,6 +46,14 @@ bool ReadGraphIrFormat(const std::string& dir, GraphIrFormat* format,
 struct GraphIr {
   Graph graph;
   SymbolTable symbols;
+  // 本 IR 是从哪个目录加载的。LoadGraphIr 无条件填上，失败时也填，
+  // 这样错误信息能说出「试图读的是哪个目录」。
+  //
+  // 也是 Instance::graph_path / metadata_path 的唯一来源：
+  // harness 拿到的只有 GraphIr 对象，若它不记自己的出处，
+  // 这两个 provenance 字段就只能由调用方另传一遍路径，
+  // 而两遍路径可以不一致——那正是「golden 与图错配」的入口。
+  std::string source_dir;
   // 下标即 VertexId。golden 的实体解析要用名字反查 id，
   // 而 Graph 本身只存 label 不存名字（名字不是推理需要的信息）。
   std::vector<std::string> vertex_names;

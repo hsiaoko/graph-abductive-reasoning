@@ -92,4 +92,11 @@ void Ledger::ExportSpent(double out[kCostComponentCount]) const {
   for (std::size_t i = 0; i < kCostComponentCount; ++i) out[i] = spent_[i];
 }
 
+void Ledger::ExportReserveSpent(double out[kCostComponentCount]) const {
+  if (out == nullptr) return;
+  for (std::size_t i = 0; i < kCostComponentCount; ++i) {
+    out[i] = reserve_spent_[i];
+  }
+}
+
 }  // namespace rsi::kernel

@@ -66,7 +66,16 @@ class Ledger final : public LedgerView {
   bool finalization_exhausted() const;
 
   // 逐分量导出，供 harness 写入 RunResult::spent 与 provenance。
+  // **只含搜索预算的消耗**，不含预留部分——后者见 ExportReserveSpent。
   void ExportSpent(double out[kCostComponentCount]) const;
+
+  // 逐分量导出预留预算 B_s 的消耗（定稿与合成）。
+  //
+  // 必须与 ExportSpent 分开导出、但**两边都要进 fitness 的 cost 键**：
+  // 若 cost 只算搜索预算，Improver 提升 fitness 最便宜的路径就是把工作
+  // 挪到定稿阶段——那里扣的是 B_s，cost 键看不见，于是分数白拿。
+  // 分开导出是为了诊断时仍能看出成本花在搜索还是定稿。
+  void ExportReserveSpent(double out[kCostComponentCount]) const;
 
  private:
   static std::size_t Index(CostComponent c) noexcept {

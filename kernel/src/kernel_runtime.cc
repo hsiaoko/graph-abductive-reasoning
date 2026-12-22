@@ -493,6 +493,11 @@ FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
     }
   }
   // 每条断言的证书查找也要计费，否则「引用大量证书」这个成本是免费的。
+  //
+  // claims 为空时传入 0.0，会被账本的 ε 下界抬到 ε：即 Finalize 无论如何
+  // 都在 kCertificate 上至少花 ε。这是**刻意**的结果而不是意外——
+  // 否则一个反复调用 Finalize 的 Solver 在「零断言」这条路径上是免费的，
+  // 而论文 §4 的终止性依赖每个动作都严格花费 ε。
   charge_final(CostComponent::kCertificate,
                static_cast<double>(solution.answer.claims.size()));
 
@@ -508,6 +513,13 @@ FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
                            out.rival_uniqueness_respected &&
                            out.unresolved_acknowledged && out.replayable &&
                            out.claims_cover_text;
+
+  // 记下**被检查的这一份**。harness 评分只认它，不认 Solver::Run 的返回值
+  // ——两者是独立通道，否则 Finalize(A) 通过后 return B 就能让 K1 算在
+  // 一份从未过 K2 的产物上。见 kernel_runtime.h 的 finalized_solution()。
+  ++finalize_calls_;
+  last_finalize_ = out;
+  finalized_solution_ = solution;
   return out;
 }
 

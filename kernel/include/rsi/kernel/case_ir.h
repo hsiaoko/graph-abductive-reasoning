@@ -66,6 +66,17 @@ struct CaseIr {
   bool excluded() const { return !excluded_reason.empty(); }
 };
 
+// 转义一个文本字段，与 data/loaders/case_ir.py 的 escape_field 逐字对应。
+//
+// 顺序有意义：必须先转义反斜杠。先转 \t 再转反斜杠的话，
+// 刚产生的 "\t" 里那个反斜杠会被再转义一次，变成 "\\t"，
+// 反转义时还原成字面的 "\t" 两个字符而不是制表符。
+//
+// 两侧各一份实现是不可避免的（跨语言没有单一来源），因此约定必须写在
+// 一处并被两边引用：case_ir.py 的 escape_field 是权威定义，本函数照它实现。
+// 逐案往返（escape → unescape == 原文）由 case_ir_test 覆盖。
+std::string EscapeField(const std::string& text);
+
 // 反转义一个字段。escape 的逆运算，逐字符扫描。
 //
 // 不用链式 replace：链式 replace 无法区分「原文里的 \\t」（应还原成

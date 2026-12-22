@@ -47,6 +47,23 @@ std::string LineError(std::size_t line_no, const std::string& msg) {
 
 }  // namespace
 
+std::string EscapeField(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  // 反斜杠必须最先处理，否则下面产生的 "\t" 里的反斜杠会被再转义一次。
+  // 见 case_ir.h 的注释与 data/loaders/case_ir.py 的 escape_field。
+  for (const char c : text) {
+    switch (c) {
+      case '\\': out += "\\\\"; break;
+      case '\t': out += "\\t"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      default: out.push_back(c); break;
+    }
+  }
+  return out;
+}
+
 std::string UnescapeField(const std::string& text) {
   std::string out;
   out.reserve(text.size());
