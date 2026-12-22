@@ -240,6 +240,14 @@ bool LoadGraphIr(const std::string& dir, GraphIr* out, std::string* error) {
     const auto src = static_cast<VertexId>(ReadU32LE(p));
     const auto dst = static_cast<VertexId>(ReadU32LE(p + 4));
     const auto label = static_cast<SymbolId>(ReadU32LE(p + 8));
+    // 顶点 label 与边 label 都要查越界。此前只查了顶点，
+    // 而边 label 越界同样会静默产出一张标签错乱的图：
+    // HasEdge 按 label 比较，越界 label 永远不等于任何合法 label，
+    // 于是所有涉及该边的匹配都静默失败，看起来像「假设质量差」。
+    if (label < 0 || static_cast<std::size_t>(label) >= out->symbols.size()) {
+      return fail("边 " + std::to_string(i) + " 的 label id 越界：" +
+                  std::to_string(label));
+    }
     if (!out->graph.AddEdge(src, dst, label)) {
       return fail("边 " + std::to_string(i) + " 的端点越界");
     }

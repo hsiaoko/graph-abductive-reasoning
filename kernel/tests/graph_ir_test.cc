@@ -26,11 +26,19 @@ void Expect(bool ok, const char* what) {
   }
 }
 
-void ExpectRejected(const std::string& dir, const char* what) {
+// must_contain 非空时还要求错误信息包含它。
+// 只断言「被拒」不够：一个因为**别的原因**被拒的加载也会让断言通过，
+// 那测的就不是想测的那条校验。
+void ExpectRejected(const std::string& dir, const char* what,
+                    const char* must_contain = nullptr) {
   k::GraphIr ir;
   std::string error;
   const bool ok = k::LoadGraphIr(dir, &ir, &error);
-  Expect(!ok && !error.empty(), what);
+  bool good = !ok && !error.empty();
+  if (good && must_contain != nullptr) {
+    good = error.find(must_contain) != std::string::npos;
+  }
+  Expect(good, what);
   if (ok) {
     std::printf("        本应拒绝却加载成功了\n");
   } else {
@@ -159,6 +167,15 @@ int main() {
     WriteGoodIr();
     WriteU32("edges.bin", {0, 99, 2, 1, 2, 3});  // 端点 99 越界
     ExpectRejected(g_dir, "边端点越界被拒");
+  }
+  {
+    WriteGoodIr();
+    // 边 label 99 不在符号表里（符号表只有 4 条）。
+    // 此前只校验顶点 label，边 label 越界会静默产出一张标签错乱的图：
+    // HasEdge 按 label 比较，越界 label 永远不等于任何合法 label，
+    // 于是涉及该边的匹配全部静默失败，看起来像「假设质量差」。
+    WriteU32("edges.bin", {0, 1, 99, 1, 2, 3});
+    ExpectRejected(g_dir, "边 label id 越界被拒", "label id 越界");
   }
 
   // --- TSV 结构 ----------------------------------------------------------
