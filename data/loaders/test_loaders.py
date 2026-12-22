@@ -23,6 +23,12 @@ import sys
 # "attempted relative import with no known parent package"。
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from loaders.case_ir import (  # noqa: E402
+    CASE_IR_VERSION,
+    escape_field,
+    unescape_field,
+    write_case_ir_tsv,
+)
 from loaders.base import (  # noqa: E402
     REGISTRY,
     CaseInstance,
@@ -126,6 +132,29 @@ expect(
 )
 expect(normalize_entity_name("") == "", "空名归一化为空串")
 expect(normalize_entity_name(None) == "", "None 归一化为空串而不是抛异常")
+
+# --- case IR 转义往返 -----------------------------------------------------
+#
+# 转义必须可逆，否则问题文本或答案文本里的一个制表符会把整行的列数搞错，
+# 而读取器只会看到「列数不对」，看不出是哪来的。
+_ROUNDTRIP = [
+    "",
+    "plain text",
+    "with\ttab",
+    "with\nnewline",
+    "with\\backslash",
+    "\\\t\\n 三个转义连在一起",
+    "trailing\\",
+    "\t\n\r\\ 全都在开头",
+    "a\\tb 反斜杠后跟 t，不是制表符",
+]
+for text in _ROUNDTRIP:
+    expect(unescape_field(escape_field(text)) == text,
+           f"转义往返一致: {text!r}")
+expect("\t" not in escape_field("a\tb"),
+       "制表符被转义后原字段里不再有裸制表符")
+expect(escape_field("a\\b") == "a\\\\b", "反斜杠先于其他转义处理")
+expect(CASE_IR_VERSION == 1, "case IR 版本为 1")
 
 # --- 注册表 ---------------------------------------------------------------
 

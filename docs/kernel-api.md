@@ -165,8 +165,11 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 10 | `CertificateStore` 行为测试 | GREEN（33 条断言） |
 | 11 | `Ledger` 行为测试 | GREEN（35 条断言） |
 | 12 | `KernelRuntime` 端到端 | GREEN（50 条断言） |
+| 13 | `GraphIr` 图 IR 读取器 | GREEN（27 条断言） |
+| 14 | `CaseIr` case IR 读取器 | GREEN（47 条断言） |
+| 15 | loader 纯函数与数据集事实（Python） | GREEN（45 项断言） |
 
-合计 234 条断言。
+合计 347 条断言（C++ 302 + Python 45）。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -217,7 +220,8 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
-1. **C++ 侧读 case IR**。`GraphIr` 读取器已完成（图 IR 部分，27 条断言，pin 第 13 项），但 case JSON 还需要一个读取器。它需要 JSON 解析，而 MatrixGraph 只带了 yaml-cpp、没有 nlohmann/json。**这是一个待定的技术选择**：引入 nlohmann 单头文件、改用 yaml-cpp、或把 case IR 也改成 TSV/二进制。倾向最后一个，因为 case IR 的结构是扁平的，且能免掉一个依赖。
+1. ~~C++ 侧读 case IR~~ → 已定为 **TSV** 并实现（`kernel/src/case_ir.cc`，47 条断言，pin 第 14 项）。不引 JSON 库的理由：case IR 结构扁平，逐行读加按首列分派几十行就够，且格式错误能精确定位到行号，而 JSON 解析器给的位置通常没这么有用。Python 侧同时写 JSON 供人排查，两份产物同一次运行产生因此不会不一致。
+   **真实数据往返已验证**：C++ 读 `data/finreflectkg/cases.tsv`（706 KB）得到 CASE 555 / excluded 255 / has_golden 300、GP_ENT 1016、GP_NODE 1016、GP_REL 716、GP_PROV 707、STRATUM 1665、ANCHOR 300、槽数分布 3槽=184 / 4槽=116，与 Python 发射端逐项一致；另对三案做了内容级比对（问题前缀、答案字节数、答案头 40 字节、答案尾 25 字节）。
 2. **K1 的实现**：`entity_coverage`（从认证链派生，与 `GoldenPath.entities` 的 VertexId 比对）、`path_f1`、`narrative_token_f1`（只报告）。依赖 loader 提供的 golden，因此排在第 1 步之后。K2 已在 `KernelRuntime::Finalize` 里实现并测过。
    另外 `Check` 的 `kControl` 与 `kRival` 两类 objection 目前返回 `kUnavailable`，需要补 Kernel 侧支持（见 §10.3）。
 3. **最笨的 Solver v0（手写）**。

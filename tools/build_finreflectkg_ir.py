@@ -31,6 +31,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
 
 from loaders.base import REGISTRY  # noqa: E402
+from loaders.case_ir import write_case_ir_tsv  # noqa: E402
 from loaders.finreflectkg import FinReflectKgLoader  # noqa: E402
 
 
@@ -78,8 +79,13 @@ def main() -> int:
     slot_hist = collections.Counter()
     strata = collections.defaultdict(collections.Counter)
     ok = 0
+    # TSV 是 C++ 侧读的机器格式，JSON 留给人看和调试。
+    # 两份都写：JSON 的可读性在排查 golden 解析错误时不可替代，
+    # 而 C++ 读 JSON 需要额外依赖。
+    instances = []
     for cid in case_ids:
         inst = loader.load_case(args.qa_root, cid)
+        instances.append(inst)
         with open(os.path.join(cases_dir, f"{cid}.json"), "w",
                   encoding="utf-8") as f:
             json.dump(inst.to_json(), f, ensure_ascii=False, indent=1)
@@ -92,7 +98,13 @@ def main() -> int:
         for s in inst.strata:
             strata[s.key][s.value] += 1
 
-    print(f"[3/3] 写排除清单与汇总", flush=True)
+    ir_path = os.path.join(args.out, "cases.tsv")
+    ir_counts = write_case_ir_tsv(instances, ir_path)
+    print(f"[3/4] 写 case IR TSV → {ir_path}", flush=True)
+    for key in sorted(k for k in ir_counts if not k.startswith("_")):
+        print(f"      {key}: {ir_counts[key]}", flush=True)
+
+    print("[4/4] 写排除清单与汇总", flush=True)
     with open(os.path.join(args.out, "exclusions.json"), "w",
               encoding="utf-8") as f:
         json.dump({"count": len(exclusions), "cases": exclusions}, f,
@@ -107,6 +119,7 @@ def main() -> int:
         "excluded": len(exclusions),
         "slot_count_histogram": dict(sorted(slot_hist.items())),
         "strata": {k: dict(v.most_common()) for k, v in sorted(strata.items())},
+        "case_ir_counts": ir_counts,
         "graph_meta": meta,
     }
     with open(os.path.join(args.out, "summary.json"), "w",
