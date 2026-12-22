@@ -45,9 +45,17 @@ k::SymbolId S(const char* n) { return g_sym.Intern(n); }
 //                          \--discloses--> 3(FIN)   （干扰项）
 struct World {
   k::Graph graph;
-  std::vector<std::string> evidence = {"stake(0,1)", "discloses(1,2)",
-                                       "discloses(1,3)"};
+  // CertificateStore 的第二个参数是**被掩掉的事实**，不是允许集。
+  // E_O 现在隐式表示为「图里的边 − 掩码集」，本夹具不掩任何边。
+  // 这里曾叫 evidence 并装着三条边的字面量，语义反转后等于把边全掩了，
+  // 于是两跳都拿不到证书，K1 的每个分量都塌成 0——
+  // 症状看起来像「K1 算错了」，真因在夹具。
+  std::vector<std::string> masked;
   k::SymbolId person, org, fin, stake, discloses;
+  // 叶前提与 Invalidate 的 cause 都用 Kernel 的 EdgeFactId 生成。
+  // 手写字面量（"stake(0,1)"）不再是合法叶前提：LeafPremiseInEO 要先
+  // ParseEdgeFactId、再查图里有没有这条边，字面量第一步就被拒。
+  std::string ef_stake_01, ef_disc_12, ef_disc_13;
 
   World() {
     person = S("PERSON");
@@ -55,6 +63,11 @@ struct World {
     fin = S("FIN_METRIC");
     stake = S("has_stake_in");
     discloses = S("discloses");
+    // 必须在符号 intern 之后构造，故放构造函数体而不是成员初始化列表。
+    masked = {};
+    ef_stake_01 = k::EdgeFactId(0, stake, 1);
+    ef_disc_12 = k::EdgeFactId(1, discloses, 2);
+    ef_disc_13 = k::EdgeFactId(1, discloses, 3);
     graph.AddVertex(person);
     graph.AddVertex(org);
     graph.AddVertex(fin);
@@ -105,15 +118,15 @@ k::CertificateRef CertifyEdge(k::CertificateStore& store, const k::Motif& motif,
 int main() {
   std::printf("K1\n");
   World w;
-  k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+  k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
 
   const k::Motif stake_motif = w.EdgeMotif(w.stake, 0, 1, w.person, w.org);
   const k::Motif disc_motif = w.EdgeMotif(w.discloses, 0, 1, w.org, w.fin);
 
   const k::CertificateRef hop1 =
-      CertifyEdge(store, stake_motif, 0, 1, 0, "stake(0,1)", "a1");
+      CertifyEdge(store, stake_motif, 0, 1, 0, w.ef_stake_01, "a1");
   const k::CertificateRef hop2 =
-      CertifyEdge(store, disc_motif, 1, 2, 0, "discloses(1,2)", "a2");
+      CertifyEdge(store, disc_motif, 1, 2, 0, w.ef_disc_12, "a2");
   Expect(hop1.valid() && hop2.valid(), "两跳都拿到证书");
 
   k::Chain chain;
@@ -202,7 +215,7 @@ int main() {
   // --- 派生多出一个三元组时 precision 下降 -------------------------------
   {
     const k::CertificateRef extra =
-        CertifyEdge(store, disc_motif, 1, 3, 0, "discloses(1,3)", "a3");
+        CertifyEdge(store, disc_motif, 1, 3, 0, w.ef_disc_13, "a3");
     k::Solution wider = solution;
     k::Chain wide_chain = chain;
     wide_chain.steps = {hop1, hop2, extra};
@@ -219,7 +232,7 @@ int main() {
 
   // --- 被撤销的证书不贡献答案内容 ---------------------------------------
   {
-    store.Invalidate("discloses(1,2)");
+    store.Invalidate(w.ef_disc_12);
     const k::K1Components after = k::ComputeK1(inputs);
     Expect(after.entity_coverage < 1.0,
            "撤销 hop2 后 entity_coverage 下降（被撤销的证书不贡献顶点）");

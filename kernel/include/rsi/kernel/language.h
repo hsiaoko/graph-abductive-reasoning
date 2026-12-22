@@ -9,7 +9,9 @@
 #ifndef RSI_KERNEL_LANGUAGE_H_
 #define RSI_KERNEL_LANGUAGE_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>  // ParseEdgeFactId 用 strtoll
 #include <optional>
 #include <string>
 #include <utility>
@@ -346,12 +348,55 @@ double ClaimTextCoverage(const Answer& answer,
 //
 // 用 "e(...)" 前缀而不是裸 "3,17,42"，是为了将来属性事实
 // （形如 "a(3,amount,100)"）能共存于同一个 E_O 集合而不歧义。
-std::string EdgeFactId(VertexId src, SymbolId label, VertexId dst);
+//
+// **inline 定义在本头里，不放进某个 .cc**。这两个函数存在的唯一理由就是
+// 「格式约定只能有一份」，而放在 .cc 里会让每个链接目标都得记得带上那个
+// .cc（certificate.cc 依赖它，于是 CertificateStore / K1 两个 target 都
+// 因漏链而 undefined reference）。定义在两侧共享的头里，物理上不可能
+// 出现第二份实现，也就物理上不可能漂移。
+inline std::string EdgeFactId(VertexId src, SymbolId label, VertexId dst) {
+  return "e(" + std::to_string(src) + "," + std::to_string(label) + "," +
+         std::to_string(dst) + ")";
+}
 
 // EdgeFactId 的逆。解析失败返回 false。
 // 与 EdgeFactId 成对出现，避免调用方自己写解析而产生第二份格式约定。
-bool ParseEdgeFactId(const std::string& text, VertexId* src, SymbolId* label,
-                     VertexId* dst);
+inline bool ParseEdgeFactId(const std::string& text, VertexId* src,
+                            SymbolId* label, VertexId* dst) {
+  if (src == nullptr || label == nullptr || dst == nullptr) return false;
+  // 严格校验形状，不用 sscanf 的宽松解析：sscanf 会把 "e(1,2,3)xyz" 也
+  // 解析成功，而那意味着某个调用方拼错了格式却没人发现。
+  if (text.size() < 6 || text[0] != 'e' || text[1] != '(' ||
+      text.back() != ')') {
+    return false;
+  }
+  const std::string body = text.substr(2, text.size() - 3);
+  const std::size_t first = body.find(',');
+  if (first == std::string::npos) return false;
+  const std::size_t second = body.find(',', first + 1);
+  if (second == std::string::npos) return false;
+  if (body.find(',', second + 1) != std::string::npos) return false;
+
+  const auto parse_int = [](const std::string& part, long long* out) {
+    if (part.empty()) return false;
+    const char* begin = part.c_str();
+    char* end = nullptr;
+    const long long value = std::strtoll(begin, &end, 10);
+    if (end != begin + part.size()) return false;
+    *out = value;
+    return true;
+  };
+  long long a = 0;
+  long long b = 0;
+  long long c = 0;
+  if (!parse_int(body.substr(0, first), &a)) return false;
+  if (!parse_int(body.substr(first + 1, second - first - 1), &b)) return false;
+  if (!parse_int(body.substr(second + 1), &c)) return false;
+  *src = static_cast<VertexId>(a);
+  *label = static_cast<SymbolId>(b);
+  *dst = static_cast<VertexId>(c);
+  return true;
+}
 
 }  // namespace rsi::kernel
 

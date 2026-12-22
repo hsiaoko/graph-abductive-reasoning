@@ -67,7 +67,15 @@ class StubGuidance final : public k::GuidanceChannel {
 struct World {
   k::Graph graph;
   k::SymbolId person, org, fin, stake, discloses;
-  std::vector<std::string> evidence;
+  // CertificateStore 的第二个参数是**被掩掉的事实**（不许当叶前提），
+  // 不是「允许集」。E_O 现在隐式表示为「图里的边 − 掩码集」。
+  // 本夹具不掩任何边：v0 要测的是链路能否走通，不是掩码语义，
+  // 掩码语义由 certificate_test 单独覆盖。
+  //
+  // 这里曾经叫 evidence 并装着全部三条边的 EdgeFactId——那是 E_O 还是
+  // 显式集合时代的遗留。语义反转后照传不误，等于把三条边全掩了，
+  // 于是每个 Certify 都被拒、0 张证书，症状看起来像「推理能力不足」。
+  std::vector<std::string> masked;
 
   World() {
     person = S("PERSON");
@@ -86,12 +94,7 @@ struct World {
     Expect(graph.Finalize(&err), "World 图 Finalize 成功");
     graph.set_graph_version(S("v0"));
 
-    // E_O 用 Kernel 的 EdgeFactId 生成，与 Solver 侧同源。
-    evidence = {
-        k::EdgeFactId(0, stake, 1),
-        k::EdgeFactId(1, discloses, 2),
-        k::EdgeFactId(3, stake, 1),
-    };
+    masked = {};  // 不掩任何边
   }
 
   // 单条边规则：stake(x0, x1)，根为 x0。
@@ -136,7 +139,7 @@ int main() {
 
   // --- 正常一轮 ----------------------------------------------------------
   {
-    k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+    k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
     k::Ledger ledger(w.Budget(100000.0));
     StubGuidance guidance({w.StakeRule()});
 
@@ -179,9 +182,16 @@ int main() {
                !solution.answer.claims_full_certification,
            "v0 保守地不声称唯一机制、不声称完全认证");
 
-    // 读法未被升级
-    Expect(solution.answer.claims[0].reading == k::Reading::kProposed,
-           "claim 读法为 kProposed，未升级成 kTrusted");
+    // 读法未被升级。
+    // 先判非空再取下标：断言失败时若直接越界访问会段错误，
+    // 而段错误会吞掉本文件后续**所有**测试块的输出——
+    // 一次失败看起来就只剩一个崩溃，真因反而被藏起来。
+    if (!solution.answer.claims.empty()) {
+      Expect(solution.answer.claims[0].reading == k::Reading::kProposed,
+             "claim 读法为 kProposed，未升级成 kTrusted");
+    } else {
+      Expect(false, "claim 读法为 kProposed（无 claim 可查）");
+    }
 
     // 账本确实被消耗
     Expect(ledger.spent(k::CostComponent::kGraphOp) > 0.0,
@@ -197,7 +207,7 @@ int main() {
 
   // --- guidance 无产出时不崩、返回空 Solution ---------------------------
   {
-    k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+    k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
     k::Ledger ledger(w.Budget(100000.0));
     StubGuidance guidance({});  // 空规则集
 
@@ -221,7 +231,7 @@ int main() {
 
   // --- guidance 失败时走 fallback，不抛错 --------------------------------
   {
-    k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+    k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
     k::Ledger ledger(w.Budget(100000.0));
     StubGuidance guidance({w.StakeRule()});
     guidance.fail = true;
@@ -244,7 +254,7 @@ int main() {
 
   // --- 预算耗尽时停止而不是无限循环 -------------------------------------
   {
-    k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+    k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
     // 极小预算：搜索限额只有 2.7（3 × 0.9），一次 Ground 就耗尽
     k::Ledger ledger(w.Budget(3.0));
     StubGuidance guidance({w.StakeRule(), w.StakeRule(), w.StakeRule()});
@@ -271,7 +281,7 @@ int main() {
 
   // --- 非法模板不导致崩溃 ------------------------------------------------
   {
-    k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+    k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
     k::Ledger ledger(w.Budget(100000.0));
     k::Rule bad;  // query_vars 为空
     bad.pattern.root_var = 0;

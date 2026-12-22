@@ -61,10 +61,21 @@ struct CertificateNode {
 
 class CertificateStore {
  public:
-  // masked_evidence 即论文的 E_O：掩掉 F 及其 provenance 依赖项之后
-  // 剩下的已验证证据。叶前提只能是它的成员。
+  // masked_facts 是被掩掉的事实标识（论文 §3.3 的 F 及其 provenance 依赖项），
+  // 通常只有几条。**它不是「允许集 / E_O 本身」**：把允许集传进来等于掩掉
+  // 所有边，于是每个 Certify 都被拒、0 张证书、K1 各分量全塌成 0，
+  // 而症状看起来像「推理能力不足」或「K1 算错了」。本仓三个测试文件
+  // 都曾在 E_O 语义反转后照旧传允许集。
+  // E_O 不显式存储，而是隐式定义为
+  //   「图中真实存在的边事实」−「masked_facts」
+  //
+  // 为什么不用显式的 E_O 集合：FinReflectKG 子图有 1,203,181 条边，
+  // 把它们全存成字符串是上百 MB，而掩码集只有个位数条目。
+  // 而且隐式定义让校验**更强**：叶前提不仅要不在掩码集里，
+  // 还必须是图中真实存在的边。显式集合做不到这一点——
+  // 集合里有一个字符串就只能相信它，无从核对那条边是否真的存在。
   CertificateStore(const Graph& graph,
-                   std::span<const std::string> masked_evidence,
+                   std::span<const std::string> masked_facts,
                    SymbolId graph_version);
 
   // 登记一次 Ground 产出的合法应用。
@@ -118,8 +129,16 @@ class CertificateStore {
   bool CollectClosure(CertificateRef ref,
                       std::vector<CertificateRef>* out) const;
 
+  // 叶前提是否属于 E_O。三条都要满足：
+  //   1. 能解析成 EdgeFactId 的形状
+  //   2. 该边在当前图上真实存在
+  //   3. 不在掩码集里
+  // 第 2 条是隐式表示带来的额外强度：它把「叶前提是图里的事实」
+  // 从假设变成了检查。
+  bool LeafPremiseInEO(const std::string& leaf, std::string* reason) const;
+
   const Graph& graph_;
-  std::unordered_set<std::string> masked_evidence_;
+  std::unordered_set<std::string> masked_facts_;
   SymbolId graph_version_;
 
   std::vector<CertificateNode> nodes_;

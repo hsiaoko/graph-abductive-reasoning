@@ -51,46 +51,4 @@ double ClaimTextCoverage(const Answer& answer,
   return static_cast<double>(hit) / static_cast<double>(total);
 }
 
-std::string EdgeFactId(VertexId src, SymbolId label, VertexId dst) {
-  return "e(" + std::to_string(src) + "," + std::to_string(label) + "," +
-         std::to_string(dst) + ")";
-}
-
-bool ParseEdgeFactId(const std::string& text, VertexId* src, SymbolId* label,
-                     VertexId* dst) {
-  if (src == nullptr || label == nullptr || dst == nullptr) return false;
-  // 严格校验形状，不用 sscanf 的宽松解析：sscanf 会把 "e(1,2,3)xyz" 也
-  // 解析成功，而那意味着某个调用方拼错了格式却没人发现。
-  if (text.size() < 6 || text[0] != 'e' || text[1] != '(' ||
-      text.back() != ')') {
-    return false;
-  }
-  const std::string body = text.substr(2, text.size() - 3);
-  std::size_t first = body.find(',');
-  if (first == std::string::npos) return false;
-  std::size_t second = body.find(',', first + 1);
-  if (second == std::string::npos) return false;
-  if (body.find(',', second + 1) != std::string::npos) return false;
-
-  auto parse_int = [](const std::string& part, long long* out) {
-    if (part.empty()) return false;
-    const char* begin = part.c_str();
-    char* end = nullptr;
-    const long long value = std::strtoll(begin, &end, 10);
-    if (end != begin + part.size()) return false;
-    *out = value;
-    return true;
-  };
-  long long a = 0;
-  long long b = 0;
-  long long c = 0;
-  if (!parse_int(body.substr(0, first), &a)) return false;
-  if (!parse_int(body.substr(first + 1, second - first - 1), &b)) return false;
-  if (!parse_int(body.substr(second + 1), &c)) return false;
-  *src = static_cast<VertexId>(a);
-  *label = static_cast<SymbolId>(b);
-  *dst = static_cast<VertexId>(c);
-  return true;
-}
-
 }  // namespace rsi::kernel

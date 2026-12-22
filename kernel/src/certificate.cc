@@ -24,11 +24,36 @@ bool SameBinding(const Binding& a, const Binding& b) {
 }  // namespace
 
 CertificateStore::CertificateStore(const Graph& graph,
-                                   std::span<const std::string> masked_evidence,
+                                   std::span<const std::string> masked_facts,
                                    SymbolId graph_version)
     : graph_(graph),
-      masked_evidence_(masked_evidence.begin(), masked_evidence.end()),
+      masked_facts_(masked_facts.begin(), masked_facts.end()),
       graph_version_(graph_version) {}
+
+bool CertificateStore::LeafPremiseInEO(const std::string& leaf,
+                                       std::string* reason) const {
+  auto why = [reason](const std::string& msg) {
+    if (reason != nullptr) *reason = msg;
+  };
+  VertexId src = kInvalidVertex;
+  VertexId dst = kInvalidVertex;
+  SymbolId label = kInvalidSymbol;
+  if (!ParseEdgeFactId(leaf, &src, &label, &dst)) {
+    why("叶前提不是合法的边事实标识：" + leaf);
+    return false;
+  }
+  if (masked_facts_.count(leaf) != 0) {
+    // 论文 §3.3：掩掉 F 及其 provenance 依赖项。
+    // 目标事实本身当叶前提就是「用结论解释结论」。
+    why("叶前提是被掩掉的目标事实：" + leaf);
+    return false;
+  }
+  if (!graph_.HasEdge(src, dst, label)) {
+    why("叶前提对应的边在图中不存在：" + leaf);
+    return false;
+  }
+  return true;
+}
 
 void CertificateStore::RegisterGroundedApplication(
     const std::string& application_id, const Motif& motif,
@@ -93,12 +118,8 @@ CertifyResult CertificateStore::Certify(const CertifyRequest& request) {
     return reject("target_anchor 越界");
   }
   for (const std::string& leaf : request.leaf_premises) {
-    // 论文 §3.3：叶前提必须属于掩码后的证据 E_O。
-    // 不在 E_O 里的叶前提意味着这条链依赖了被掩掉的目标事实，
-    // 那正是「用结论解释结论」的循环。
-    if (masked_evidence_.count(leaf) == 0) {
-      return reject("叶前提不在 E_O 内：" + leaf);
-    }
+    std::string why;
+    if (!LeafPremiseInEO(leaf, &why)) return reject(why);
   }
   for (const CertificateRef premise : request.derived_premises) {
     const auto pit = ref_index_.find(premise.id);
@@ -252,8 +273,9 @@ bool CertificateStore::AssembleChain(const Chain& chain,
       return fail("闭包内存在 target_anchor 不一致的节点，链不是 target-linked");
     }
     for (const std::string& leaf : node.leaf_premises) {
-      if (masked_evidence_.count(leaf) == 0) {
-        return fail("闭包内存在不属于 E_O 的叶前提：" + leaf);
+      std::string why;
+      if (!LeafPremiseInEO(leaf, &why)) {
+        return fail("闭包内的叶前提不属于 E_O：" + why);
       }
     }
   }
@@ -324,8 +346,9 @@ bool CertificateStore::Replay(CertificateRef ref, std::string* reason) const {
     return fail("重放时 grounding 不再满足模式");
   }
   for (const std::string& leaf : node->leaf_premises) {
-    if (masked_evidence_.count(leaf) == 0) {
-      return fail("重放时叶前提已不在 E_O 内：" + leaf);
+    std::string why;
+    if (!LeafPremiseInEO(leaf, &why)) {
+      return fail("重放时叶前提不属于 E_O：" + why);
     }
   }
   for (const CertificateRef premise : node->derived_premises) {

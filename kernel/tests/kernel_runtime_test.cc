@@ -58,7 +58,9 @@ class FakeGuidance final : public k::GuidanceChannel {
 
 struct World {
   k::Graph graph;
-  std::vector<std::string> evidence = {"stake(0,1)", "discloses(1,2)"};
+  // 掩码集，默认空。叶前提改用 EdgeFactId 生成，且必须是图中真实存在的边。
+  std::vector<std::string> masked;
+  std::string ef_stake_01, ef_disc_12;
   std::vector<k::VertexId> controls = {5};
   k::SymbolId person, org, fin, stake, discloses, amount;
 
@@ -84,6 +86,8 @@ struct World {
     std::string err;
     Expect(graph.Finalize(&err), "World 图 Finalize 成功");
     graph.set_graph_version(S("v0"));
+    ef_stake_01 = k::EdgeFactId(0, stake, 1);
+    ef_disc_12 = k::EdgeFactId(1, discloses, 2);
   }
 
   k::Budget MakeBudget() const {
@@ -120,7 +124,7 @@ k::Motif ChainMotif(const World& w) {
 int main() {
   std::printf("KernelRuntime\n");
   World w;
-  k::CertificateStore store(w.graph, w.evidence, w.graph.graph_version());
+  k::CertificateStore store(w.graph, w.masked, w.graph.graph_version());
   k::Ledger ledger(w.MakeBudget());
   FakeGuidance guidance;
 
@@ -187,7 +191,7 @@ int main() {
     const auto grounded = rt.Ground(motif);
     req.grounding = grounded.applications[0].binding;
     req.target_anchor = 0;
-    req.leaf_premises = {"stake(0,1)", "discloses(1,2)"};
+    req.leaf_premises = {w.ef_stake_01, w.ef_disc_12};
     const auto r = rt.Certify(req);
     Expect(r.ok && r.state == k::ApplicationState::kCertified,
            "叶前提齐备 → certified");
@@ -399,7 +403,7 @@ int main() {
   // --- Invalidate 计费 ---------------------------------------------------
   {
     const double before = ledger.spent(k::CostComponent::kInvalidation);
-    rt.Invalidate("stake(0,1)");
+    rt.Invalidate(w.ef_stake_01);
     const double after = ledger.spent(k::CostComponent::kInvalidation);
     Expect(after > before, "失效传播被计费（否则成本可以藏在这个动作里）");
     Expect(rt.last_invalidated() > 0, "last_invalidated 报告撤销数");
@@ -428,7 +432,7 @@ int main() {
   {
     // 每个操作前后取账本差值，验证计费确实发生且落在正确的分量上。
     World w2;
-    k::CertificateStore store2(w2.graph, w2.evidence, w2.graph.graph_version());
+    k::CertificateStore store2(w2.graph, w2.masked, w2.graph.graph_version());
     k::Budget b = w2.MakeBudget();
     for (std::size_t i = 0; i < k::kCostComponentCount; ++i) b.limit[i] = 1e9;
     k::Ledger big(b);
@@ -483,7 +487,7 @@ int main() {
     req.motif = m;
     req.grounding = grounded.applications[0].binding;
     req.target_anchor = 0;
-    req.leaf_premises = {"stake(0,1)", "discloses(1,2)"};
+    req.leaf_premises = {w.ef_stake_01, w.ef_disc_12};
     const double p3 = big.spent(k::CostComponent::kPredicateEval);
     const auto certified = rt2.Certify(req);
     Expect(certified.ok, "计费测试的前提：Certify 成功");
@@ -530,7 +534,7 @@ int main() {
     // 只记账不拦截的话「看门狗会中断 Solver」只是一句说法：
     // Solver 可以继续调用 Kernel，Kernel 继续干活并把费用记在已为 0 的账上。
     World w3;
-    k::CertificateStore store3(w3.graph, w3.evidence, w3.graph.graph_version());
+    k::CertificateStore store3(w3.graph, w3.masked, w3.graph.graph_version());
     k::Budget tiny = w3.MakeBudget();
     // 只把 kGraphOp 卡小，其余分量给足。
     //
