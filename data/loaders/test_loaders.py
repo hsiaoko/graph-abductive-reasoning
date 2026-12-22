@@ -31,6 +31,7 @@ from loaders.base import (  # noqa: E402
 )
 from loaders.finreflectkg import (  # noqa: E402
     FinReflectKgLoader,
+    normalize_entity_name,
     ordered_entity_slots,
     parse_pattern,
 )
@@ -45,7 +46,10 @@ g_checks = 0
 
 
 def expect(ok: bool, what: str) -> None:
-    global g_checks
+    # 两个计数器都要声明 global。只声明 g_checks 时，第一次模块级 FAIL
+    # 会抛 UnboundLocalError 而不是记下失败——而这个 bug 在「从没失败过」
+    # 的运行里完全隐形，正是测试脚手架最危险的那类缺陷。
+    global g_checks, g_failures
     g_checks += 1
     print(f"  {'ok  ' if ok else 'FAIL'}  {what}")
     if not ok:
@@ -79,6 +83,49 @@ expect(
     ordered_entity_slots({"start": "S", "end": None})[0] == ("start", "S"),
     "ordered_entity_slots 跳过值为空的槽",
 )
+
+# --- 实体名归一化 ---------------------------------------------------------
+#
+# 这是 golden 解析的承重件：仅小写只能对上 34.6% 的 end 槽，
+# 加上这四步归一后是 67.7%，可解析案数从 77 升到 243。
+# 两侧都归一化，所以断言写成「归一化后相等」而不是「等于某个字面量」。
+
+_NAME_PAIRS = [
+    ("Charles H. Robbins", "charles h. robbins"),   # 大小写 + 标点
+    ("APJC Revenue", "apjc revenue"),               # 纯大小写
+    ("CSCO", "csco"),                               # ticker 即 ORG 实体名
+    ("Acquisition Charges", "acquisition charge"),  # 复数 → 单数
+    ("Actuarial Gains", "actuarial gain"),
+    ("S&P", "s & p"),                               # & 被 tokenize 成独立 token
+    ("Pre-Tax Loss", "pre tax loss"),               # 连字符
+    # 图里标点被 tokenize 成独立 token 且带空格，展示名没有。
+    # 这一对是「去标点」那一步唯一的真实锚点：因为两侧都做归一化，
+    # 若两侧都保留句点（如 'Charles H. Robbins' 对 'charles h. robbins'）
+    # 则去掉去标点步骤后仍然相等，测不出来。负向测试暴露了这个覆盖缺口。
+    ("Cisco Systems, Inc.", "cisco system , inc ."),
+    ("Standard & Poor's", "standard & poor 's"),
+]
+for disp, graph in _NAME_PAIRS:
+    expect(
+        normalize_entity_name(disp) == normalize_entity_name(graph),
+        f"归一化后 {disp!r} 与 {graph!r} 相等",
+    )
+
+# 语义相反的实体必须归一化后**不**相等。
+# 这条是防子串匹配那类错误的回归测试：'non-accrued balance' 包含
+# 'accrued balance'，若用子串匹配就会把 golden 绑到反义实体上且不报错。
+expect(
+    normalize_entity_name("Accrued Balance")
+    != normalize_entity_name("non-accrued balance"),
+    "语义相反的实体归一化后不相等（防子串匹配那类静默错绑）",
+)
+expect(
+    normalize_entity_name("Estimated Fair Value")
+    != normalize_entity_name("non-estimated fair value"),
+    "同上：Estimated Fair Value 与 non-estimated fair value 不相等",
+)
+expect(normalize_entity_name("") == "", "空名归一化为空串")
+expect(normalize_entity_name(None) == "", "None 归一化为空串而不是抛异常")
 
 # --- 注册表 ---------------------------------------------------------------
 

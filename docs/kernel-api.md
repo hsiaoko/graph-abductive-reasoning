@@ -217,7 +217,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 
 下一批按依赖顺序（**已按 architecture.md §14.1 的门槛重排**）：
 
-1. **`FinReflectKgLoader`，按 provenance join**。provenance 索引已建好（826 个 key 中 814 个命中），剩下的是从 parquet 构图。图规模 2.47M 顶点 / 16.98M 边，需按 555 案涉及的 ticker 做子图抽取，但要保留足够的干扰结构，否则只含 golden 路径的子图会让任务变得平凡。
+1. **C++ 侧读 case IR**。`GraphIr` 读取器已完成（图 IR 部分，27 条断言，pin 第 13 项），但 case JSON 还需要一个读取器。它需要 JSON 解析，而 MatrixGraph 只带了 yaml-cpp、没有 nlohmann/json。**这是一个待定的技术选择**：引入 nlohmann 单头文件、改用 yaml-cpp、或把 case IR 也改成 TSV/二进制。倾向最后一个，因为 case IR 的结构是扁平的，且能免掉一个依赖。
 2. **K1 的实现**：`entity_coverage`（从认证链派生，与 `GoldenPath.entities` 的 VertexId 比对）、`path_f1`、`narrative_token_f1`（只报告）。依赖 loader 提供的 golden，因此排在第 1 步之后。K2 已在 `KernelRuntime::Finalize` 里实现并测过。
    另外 `Check` 的 `kControl` 与 `kRival` 两类 objection 目前返回 `kUnavailable`，需要补 Kernel 侧支持（见 §10.3）。
 3. **最笨的 Solver v0（手写）**。

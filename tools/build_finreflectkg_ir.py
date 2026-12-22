@@ -43,6 +43,9 @@ def main() -> int:
     ap.add_argument("--out", required=True, help="IR 输出目录")
     ap.add_argument("--limit", type=int, default=0,
                     help="只处理前 N 案（0 = 全部），用于快速试跑")
+    ap.add_argument("--skip-graph", action="store_true",
+                    help="跳过构图，复用 <out>/graph 下已落盘的 provenance 索引。"
+                         "消歧逻辑的调试迭代远快于十分钟的全量扫描。")
     args = ap.parse_args()
 
     REGISTRY.register(FinReflectKgLoader())
@@ -52,8 +55,14 @@ def main() -> int:
         return 1
 
     graph_dir = os.path.join(args.out, "graph")
-    print(f"[1/3] 构图 → {graph_dir}", flush=True)
-    meta = loader.build_graph(args.qa_root, graph_dir, args.parquet_dir)
+    if args.skip_graph:
+        print(f"[1/3] 跳过构图，从 {graph_dir} 恢复 provenance 索引", flush=True)
+        loader.load_provenance(graph_dir, args.qa_root)
+        with open(os.path.join(graph_dir, "meta.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    else:
+        print(f"[1/3] 构图 → {graph_dir}", flush=True)
+        meta = loader.build_graph(args.qa_root, graph_dir, args.parquet_dir)
     for k, v in meta.items():
         print(f"      {k}: {v}", flush=True)
 

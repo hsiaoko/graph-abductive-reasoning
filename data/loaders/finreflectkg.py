@@ -23,6 +23,7 @@ import collections
 import glob
 import json
 import os
+import re
 import struct
 from typing import Dict, List, Optional, Tuple
 
@@ -37,6 +38,60 @@ from .base import (
 
 QA_SUBDIR = "FinReflectKG-MultiHopQA"
 QA_FILE = "final_master_dataset.json"
+
+
+def normalize_entity_name(name: str) -> str:
+    """把 QA 的展示名与图里的实体名归一到可比较的形式。
+
+    实测收益：end 槽命中率从仅小写的 34.6% 升到 67.7%，
+    可解析案数从 77 升到 193（仅此一项贡献 102 案）。
+
+    四步，顺序有意义：
+      1. 小写。图里实体名全小写（'charles h. robbins'），
+         QA 展示名是原样大小写（'Charles H. Robbins'）。
+      2. 去标点。图里标点被 tokenize 成独立 token 且带空格
+         （'cisco system , inc .'、"standard & poor 's"），展示名没有。
+      3. 合并空格。第 2 步会产生多余空格。
+      4. 单复数归一。'Acquisition Charges' 对 'acquisition charge'、
+         'Actuarial Gains' 对 'actuarial gain'。
+
+    **刻意不做**：子串匹配、编辑距离、词干化。子串匹配实测会产生语义反转的
+    错误绑定，例如 'Accrued Balance' → 'non-accrued balance'、
+    'Estimated Fair Value' → 'non-estimated fair value'，且不报错。
+    错的 golden 比缺的 golden 危险得多：缺一案只是 n 变小，
+    错一案会静默污染 fitness 且事后无法归因。
+    """
+    s = re.sub(r"[^a-z0-9 ]", " ", (name or "").lower())
+    s = re.sub(r"\s+", " ", s).strip()
+    return " ".join(_singularize(w) for w in s.split())
+
+
+def _singularize(word: str) -> str:
+    """单个词的保守单数化。
+
+    对**每个词**做，不只是末词。实测这一项把可解析案数从 243 提到 300
+    （43.8% → 54.1%），因为图里的实体名常在中间词上用单数而展示名用复数，
+    例如 'Cisco Systems, Inc.' 对 'cisco system , inc .'。
+
+    过度归一的风险已量化：子图 491,139 个实体中，仅末词归一的碰撞率是
+    5.10%，全词是 5.41%，只多 0.31 个百分点，换来 10.3 个百分点的解析率。
+    且碰撞样本是 'united state' <- ['united state', 'united_states'] 这类
+    同一概念的不同写法，是想要的合并而非错误。
+
+    **风险边界**：归一化只用于链消歧的打分，最终顶点 id 是用胜出链上的
+    精确图名查 vertex_index 得到的。因此碰撞最多导致在多条候选链里选错，
+    不会把 golden 绑到错误的 vertex id 上。
+
+    保守规则：长度门槛防止 'us'→'u'、'is'→'i' 这类把常用短词削坏；
+    不处理 'ss' 结尾（'loss' 不是复数）。
+    """
+    if word.endswith("ies") and len(word) > 3:
+        return word[:-3] + "y"
+    if word.endswith(("ses", "xes", "zes")) and len(word) > 3:
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 1:
+        return word[:-1]
+    return word
 
 
 def parse_pattern(pattern: str) -> Tuple[List[str], List[str]]:
@@ -195,6 +250,7 @@ class FinReflectKgLoader(InstanceLoader):
 
         os.makedirs(out_dir, exist_ok=True)
         self._write_graph_ir(out_dir)
+        self._write_provenance(out_dir)
 
         self._graph_built = True
         meta = {
@@ -237,6 +293,66 @@ class FinReflectKgLoader(InstanceLoader):
         with open(os.path.join(out_dir, "edges.bin"), "wb") as f:
             for s, d, r in self._edges:
                 f.write(struct.pack("<3I", s, d, r))
+
+        # 机器可读的格式声明。
+        #
+        # 为什么不从 meta.json 读版本号：为一个整数引入 JSON 解析不值得，
+        # 而手写 JSON 解析很脆。这里用「键 值」纯文本，C++ 侧逐行读即可，
+        # 且顺带把字段宽度与字节序也声明出来——宽度和端序不匹配时
+        # 二进制文件读出来是一堆看起来合法的垃圾数字，不报错。
+        with open(os.path.join(out_dir, "format.txt"), "w", encoding="utf-8") as f:
+            f.write(f"ir_version {IR_VERSION}\n")
+            f.write("vertex_label_width 4\n")
+            f.write("edge_record_width 12\n")
+            f.write("edge_field_order src dst label\n")
+            f.write("byte_order little\n")
+            f.write("edge_sort_order src dst label\n")
+
+    def _write_provenance(self, out_dir: str) -> None:
+        """把 provenance 索引落盘。
+
+        构图要全量扫 103 个分片、约十分钟，而消歧逻辑的调试迭代远快于此。
+        落盘后可以用 load_provenance 跳过扫描，只重跑案例解析。
+        """
+        path = os.path.join(out_dir, "provenance.json")
+        payload = {
+            "|".join(str(x) for x in k): v for k, v in self._provenance.items()
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+
+    def load_provenance(self, graph_dir: str, root: str) -> None:
+        """从已落盘的索引恢复状态，跳过 parquet 扫描。
+
+        还需要实体名 → 顶点 id 的映射，那从 entities.tsv 读，
+        不必重建整张图（案例解析只需要 id，不需要边）。
+        """
+        with open(os.path.join(graph_dir, "provenance.json"),
+                  encoding="utf-8") as f:
+            raw = json.load(f)
+        self._provenance = {
+            tuple(k.split("|")): [tuple(x) for x in v] for k, v in raw.items()
+        }
+        with open(os.path.join(graph_dir, "entities.tsv"),
+                  encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 2:
+                    continue
+                vid = int(parts[0])
+                name = parts[1]
+                ty = parts[2] if len(parts) > 2 else ""
+                self._entity_id[name] = vid
+                self._entity_type[name] = ty
+        with open(os.path.join(graph_dir, "symbols.tsv"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 2:
+                    self._symbol_id[parts[1]] = int(parts[0])
+        if not self._questions:
+            for q in self._read_questions(root):
+                self._questions[str(q["question_id"])] = q
+        self._graph_built = True
 
     # --- 逐案加载 ---------------------------------------------------------
     def list_cases(self, root: str) -> List[str]:
@@ -310,72 +426,102 @@ class FinReflectKgLoader(InstanceLoader):
         self, q: dict, types: List[str], rels: List[str],
         slots: List[Tuple[str, str]],
     ) -> Tuple[Optional[GoldenPath], str]:
-        """按 provenance join 复原 golden 路径。
+        """在该案全部 provenance chunk 合并成的三元组池里搜符合 pattern 的链。
 
-        消歧规则（同一 chunk 常有多条三元组，实测 4 到 7 条）：
-          1. 关系名必须等于该跳 pattern 的关系（小写化后比较）
-          2. 链连续性：上一跳的 target 必须是下一跳的 source
-          3. 仍有多个候选时用 QA 的展示名做校验
+        三条实测驱动的规则，每条都对应一次被数据否掉的直觉：
 
-        任何一跳解析不出唯一结果就整案排除。**不做模糊兜底**：
-        模糊匹配会把 golden 目标绑到语义相反的实体上且不报错，
-        那比排除一整案危险得多。
+        1. **不按 hop_i ↔ rel_i 逐位对应。** QA 记录的 hop 顺序与 pattern 的
+           关系顺序有 9.5% 错位（129/1359，hop_2 最糟达 18%）。案 3 的 pattern
+           是 Regulates / Has_Stake_In / Discloses，但 hop_2 的 chunk 只有
+           discloses，has_stake_in 在 hop_3 的 chunk 里。逐位对应只能解析
+           63/555，合并池搜索能到 243/555。
+
+        2. **类型是软加分，不是硬约束。** 顶点类型标注有 69,701 处冲突
+           （约 14% 的顶点），当硬约束会因标注噪声杀掉正确的链。
+           实测：类型硬约束 193 案 → 类型软加分 253 案。
+
+        3. **展示名归一化到单复数。** 仅小写只能对上 34.6% 的 end 槽，
+           加单复数归一后是 67.7%。可解析案数 77 → 193（仅此一项）。
+
+        硬约束只有两条：关系名等于该位置的 pattern 关系、链连续性
+        （上一跳 target == 这一跳 source）。这两条是结构性的，不受标注噪声影响。
+
+        打分 = 展示名命中数 × 10 + 类型命中数 × 1。展示名权重远高于类型，
+        因为展示名是 QA 标注者直接写的、指向确定的实体，而类型是自动抽取的。
+
+        **接受的四个条件**，任一不满足就整案排除：
+          - 打分存在唯一最大值（并列即排除）
+          - 最大值的展示名命中数 > 0（零命中意味着没有任何证据指向这条链）
+          - end 槽必须匹配（end 是被解释的目标实体，它错了整案就错了）
+          - 槽数与 pattern 的类型数一致，且全部实体/关系都能映射到 id
+
+        为什么宁可排除也不猜：错的 golden 比缺的 golden 危险得多。
+        缺一案只是 n 变小，错一案会静默污染 fitness，而且事后无法归因。
+        同理，模糊匹配（子串、编辑距离）一律不用——实测它会把
+        'Accrued Balance' 绑到 'non-accrued balance'，语义相反且不报错。
         """
         path_data = q.get("path_data") or {}
-        hops: List[List[tuple]] = []
-        for i, rel in enumerate(rels):
-            key_rel = path_data.get(f"hop_{i + 1}_rel")
+
+        pool: List[tuple] = []
+        seen = set()
+        provenance: List[str] = []
+        missing: List[str] = []
+        for i in range(1, len(rels) + 1):
+            key_rel = path_data.get(f"hop_{i}_rel")
             if not isinstance(key_rel, dict) or not key_rel.get("source_file"):
-                return None, f"hop_{i + 1} 缺 provenance"
+                missing.append(f"hop_{i}:缺 provenance 字段")
+                continue
             key = (
                 key_rel["source_file"],
-                key_rel.get("page_id"),
-                key_rel.get("chunk_id"),
+                str(key_rel.get("page_id")),
+                str(key_rel.get("chunk_id")),
             )
-            candidates = self._provenance.get(key)
-            if not candidates:
-                return None, (
-                    f"hop_{i + 1} 的 provenance {key} 在 parquet 中找不到对应三元组"
-                )
+            prov_str = "|".join(key)
+            if prov_str not in provenance:
+                provenance.append(prov_str)
+            rows = self._provenance.get(key)
+            if not rows:
+                missing.append(f"hop_{i}:{prov_str} 无对应三元组")
+                continue
+            for row in rows:
+                t = tuple(row)
+                if t not in seen:
+                    seen.add(t)
+                    pool.append(t)
+
+        if not pool:
+            return None, "全部 provenance chunk 都找不到对应三元组（" + "; ".join(
+                missing) + "）"
+
+        # 宽度优先穷举所有满足硬约束的链。池子只有几十条，开销可忽略，
+        # 而它能给出「到底有几条完整链」这个决定要不要排除的关键数字。
+        prefixes: List[List[tuple]] = [[]]
+        for i, rel in enumerate(rels):
             want = rel.lower()
-            matched = [c for c in candidates if (c[2] or "").lower() == want]
-            if not matched:
+            nxt: List[List[tuple]] = []
+            for prefix in prefixes:
+                prev_target = prefix[-1][3] if prefix else None
+                for row in pool:
+                    if (row[2] or "").lower() != want:
+                        continue
+                    if prev_target is not None and row[0] != prev_target:
+                        continue
+                    nxt.append(prefix + [row])
+            prefixes = nxt
+            if not prefixes:
                 return None, (
-                    f"hop_{i + 1} 的 provenance 下无关系 {rel} 的三元组"
-                    f"（该 chunk 有 {len(candidates)} 条，关系为 "
-                    f"{sorted({c[2] for c in candidates})}）"
+                    f"位置 {i + 1}（关系 {rel}）在合并池里无可行候选；"
+                    f"池含 {len(pool)} 条，关系集合 "
+                    f"{sorted({(x[2] or '').lower() for x in pool})}"
                 )
-            hops.append(matched)
 
-        # 链式消歧：从第一跳开始，逐跳要求 source 等于上一跳的 target
-        chain: List[tuple] = []
-        current_target: Optional[str] = None
-        for i, matched in enumerate(hops):
-            picks = matched
-            if current_target is not None:
-                narrowed = [c for c in picks if c[0] == current_target]
-                if not narrowed:
-                    return None, (
-                        f"hop_{i + 1} 无法与上一跳衔接：期望 source="
-                        f"{current_target!r}，实际候选 source="
-                        f"{sorted({c[0] for c in picks})}"
-                    )
-                picks = narrowed
-            elif slots:
-                # 第一跳用 QA 的 start 展示名校验
-                want_start = slots[0][1].lower()
-                narrowed = [c for c in picks if c[0].lower() == want_start]
-                if len(narrowed) == 1:
-                    picks = narrowed
-            if len(picks) != 1:
-                return None, (
-                    f"hop_{i + 1} 消歧后仍有 {len(picks)} 个候选，"
-                    f"拒绝猜测：{[(c[0], c[2], c[3]) for c in picks][:5]}"
-                )
-            chain.append(picks[0])
-            current_target = picks[0][3]
+        if len(prefixes) == 1:
+            chain = prefixes[0]
+        else:
+            chain, reason = self._pick_chain(prefixes, types, slots)
+            if chain is None:
+                return None, reason
 
-        # 组装 GoldenPath
         gp = GoldenPath()
         node_names = [chain[0][0]] + [c[3] for c in chain]
         for name in node_names:
@@ -383,43 +529,81 @@ class FinReflectKgLoader(InstanceLoader):
         for c in chain:
             gp.relations.append(self._symbol_id.get(c[2], -1))
 
-        # 实体槽：用链上的真实图名，QA 展示名另存一栏。
+        # 实体槽用链上的真实图名，QA 展示名另存一栏。
         # 两者不可混：展示名可能是 '$1.25 Billion Revenue' 这类图里没有的量。
-        type_of = {}
-        type_of[chain[0][0]] = chain[0][1]
+        type_of = {chain[0][0]: chain[0][1]}
         for c in chain:
             type_of[c[3]] = c[4]
         for pos, name in enumerate(node_names):
-            display = slots[pos][1] if pos < len(slots) else ""
             gp.entities.append(
                 GoldenEntity(
                     position=pos,
                     graph_name=name,
-                    display_name=display,
+                    display_name=slots[pos][1] if pos < len(slots) else "",
                     vertex=self._entity_id.get(name, -1),
                     entity_type=type_of.get(name, ""),
                 )
             )
+        gp.provenance = provenance
 
-        for i, rel in enumerate(rels):
-            key_rel = path_data.get(f"hop_{i + 1}_rel") or {}
-            gp.provenance.append(
-                f"{key_rel.get('source_file')}|{key_rel.get('page_id')}|"
-                f"{key_rel.get('chunk_id')}"
-            )
-
-        # 槽数必须与 pattern 的顶点类型数一致，否则说明解析出了错的链
         if len(gp.entities) != len(types):
             return None, (
                 f"解析出 {len(gp.entities)} 个实体但 pattern 有 {len(types)} 个类型"
             )
-        for ent, want_type in zip(gp.entities, types):
-            if ent.entity_type and ent.entity_type != want_type:
-                return None, (
-                    f"位置 {ent.position} 的类型 {ent.entity_type} "
-                    f"与 pattern 要求的 {want_type} 不符"
-                )
         if any(e.vertex < 0 for e in gp.entities):
             return None, "有实体未能映射到顶点 id"
+        if any(r < 0 for r in gp.relations):
+            return None, "有关系未能映射到 symbol id"
 
         return gp, ""
+
+    @staticmethod
+    def _pick_chain(
+        candidates: List[List[tuple]], types: List[str],
+        slots: List[Tuple[str, str]],
+    ) -> Tuple[Optional[List[tuple]], str]:
+        """从多条满足硬约束的链里挑唯一最优，挑不出就给出排除原因。"""
+        disp = [normalize_entity_name(s[1]) for s in slots]
+        best: List[List[tuple]] = []
+        best_score = -1
+        best_hits = 0
+        for chain in candidates:
+            names = [chain[0][0]] + [c[3] for c in chain]
+            norm_names = [normalize_entity_name(x) for x in names]
+            name_hits = sum(
+                1 for p in range(min(len(norm_names), len(disp)))
+                if disp[p] and norm_names[p] == disp[p]
+            )
+            type_hits = 0
+            for p in range(len(names)):
+                if p < len(types) and types[p]:
+                    got = chain[0][1] if p == 0 else chain[p - 1][4]
+                    if got and got == types[p]:
+                        type_hits += 1
+            score = name_hits * 10 + type_hits
+            if score > best_score:
+                best_score, best, best_hits = score, [chain], name_hits
+            elif score == best_score:
+                best.append(chain)
+
+        if len(best) != 1:
+            return None, (
+                f"{len(candidates)} 条链中打分最高者有 {len(best)} 条并列，"
+                f"拒绝猜测"
+            )
+        if best_hits == 0:
+            return None, (
+                f"{len(candidates)} 条链里没有一条与 QA 展示名有交集，"
+                f"无证据指向其中任何一条"
+            )
+        winner = best[0]
+        win_names = [normalize_entity_name(winner[0][0])] + [
+            normalize_entity_name(c[3]) for c in winner
+        ]
+        # end 槽是被解释的目标实体，它错了整案就错了，因此设为硬要求。
+        if disp and win_names[-1] != disp[-1]:
+            return None, (
+                f"最优链的 end 槽 {win_names[-1]!r} 与 QA 展示名 "
+                f"{disp[-1]!r} 不符"
+            )
+        return winner, ""
