@@ -157,7 +157,7 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 2 | 契约探针编译 + 链接（`-Wpedantic`） | GREEN |
 | 3 | 探针运行期 6 条断言 | GREEN（退出码 0） |
 | 4 | `harness_api.h` 在探针 include 树中出现次数 = 0 | GREEN |
-| 5 | `solver/` 下无文件 include `harness_api.h` | GREEN（目录尚不存在，规则在生成代码落地时生效） |
+| 5 | `solver/` 全目录**传递性** include 检查 | GREEN（v0.h / v0.cc / v0_test.cc 各 0 次） |
 | 6 | `ValidateInstance` 行为测试 | GREEN（15 条断言） |
 | 7 | `Graph` / `SymbolTable` 行为测试 | GREEN（43 条断言） |
 | 8 | `ClaimTextCoverage` 行为测试 | GREEN（16 条断言） |
@@ -170,8 +170,10 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | 15 | `K1` 行为测试 | GREEN（29 条断言） |
 | 16 | 答案文本指标跨语言核对（Python，555 案逐案） | GREEN（最大逐案差 0.000e+00） |
 | 17 | loader 纯函数与数据集事实（Python） | GREEN（45 项断言） |
+| 18 | `SolverV0` 端到端（从 Solver 侧穿过窄腰） | GREEN（32 条断言） |
 
-合计 380 条断言（C++ 331 + Python 49）。第 16 项是唯一一条**跨语言**核对。
+合计 437 条断言。第 16 项是唯一一条**跨语言**核对，第 18 项是唯一一条从
+**Solver 侧**发起的端到端测试（此前都是直接调 `SolverApi`）。
 
 **负向测试**（证明检查有牙，而不是永不失败的摆设）：
 
@@ -186,18 +188,22 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
 | `CertificateStore::Certify` 跳过 E_O 叶前提检查 | 第 10 项 RED，「叶前提不在 E_O 内被拒」FAIL，退出码 **1** |
 | `DeriveFromChains` 不检查 `invalidated_by` | 第 15 项 RED，「撤销 hop2 后 entity_coverage 下降」FAIL，退出码 **1** |
 | `Ground` 去掉预算拦截 | 第 12 项 RED，**2 条断言 FAIL**（「有限轮内 Ground 开始失败」跑满 1000 轮、「耗尽后 Ground 被拦」），退出码 **1** |
+| `solver/src/` 放一个直接 include `harness_api.h` 的文件 | 第 5 项 RED，报出「include 树里 harness_api.h 出现 1 次」，退出码 **1** |
+| `solver/src/` 放一个引用已移走类型、因而**编译失败**的文件 | 第 5 项 RED，报出「编译失败，无法判定 include 边界」并附 error 行 |
 | `answer_metrics.py` 第一版凭「标准 SQuAD 长什么样」写而非读原件 | 第 16 项 RED，**58 处不一致**，最大逐案差 1.588e-02 |
 | `Ledger` 去掉 ε 下界（`max(amount, epsilon)` → `amount`） | 第 11 项 RED，**4 条断言 FAIL**，含「申报 0 成本时仍在 9 步内耗尽」与「未触及硬上限」，退出码 **1** |
 | `KernelRuntime::Finalize` 让 `claims_cover_text` 恒真 | 第 12 项 RED，**3 条断言 FAIL**（零 claim 自由文本、覆盖率如实报告、夹带未登记内容），退出码 **1** |
 | 每次还原后复跑 | 全 GREEN，退出码 **0** |
 
-九条值得记的细节：
+十一条值得记的细节：
 
 1. 恒真守卫下，那两条「应被接受」的用例**仍然通过**。所以只测「合法输入被接受」是空断言，必须配上「每条非法输入都被拒」。
 2. `GetAttribute` 那条注入的正是论文附录 B 禁止的 bug（证据不可得被当成 0）。它被 3 条断言同时抓到，说明这条不变量在测试里有多处锚点，不是单点覆盖。
 3. 第一次做第 8 项的负向测试时，我注入的代码语法有误，RED 来自**编译失败**而不是断言失败。那一次不能算证据，重做成可编译的注入后才成立。**「检查变红了」不等于「断言抓到了 bug」**，这两件事要分开确认。
 4. 第 9 项注入的两个 bug 是**开发过程中真实写出过又修掉的**，不是假想的。测试先失败、然后修实现，顺序是对的；负向测试只是把当时的失败重演一遍以确认断言仍然有效。
 8. 第 16 项抓到的漂移不是假想的。第一版 `eval/answer_metrics.py` 是凭「标准 SQuAD 脚本长什么样」写的而不是读原件，三处与原件不同：去标点与去冠词的**先后顺序反了**（原件先去标点）、`f1_score` 的双空边界原件返回 **1.0** 而我写了 0.0、空输入的早返回缺失。555 案中 58 处不一致。改成逐字照抄后最大逐案差 `0.000e+00`，mean 精确等于既有基线的 `0.194225174533`。
+10. 第 5 项的第一版**只看 grep 计数**，于是编译失败的文件没有 `-H` 输出、计数为 0、报 GREEN。负向测试正是这样漏掉的：探针引用了已被移走的 `GoldenEntity` 而编译失败，检查却报「0 次泄漏」。**「受检对象编译失败时检查仍然通过」等于没有检查**，这与「RED 来自编译失败不算证据」是同一类错误的镜像。修法是分别看 grep 计数与 g++ 退出码。
+11. 第 5 项从字面 grep 升级为**传递性**检查，是因为发现了一条真实泄漏路径：`solver/tests/v0_test.cc` 字面上没有 include `harness_api.h`，却经 `kernel_runtime.h` → `ledger.h` → `harness_api.h` 传递引入，字面 grep 完全看不出来。根因修法是**结构性的**而不是加检查：`ledger.h` 依赖 `harness_api.h` 只为了一个 `Budget` 结构体，把 `Budget` 移到 `types.h`（它本来就是论文里预算向量 B 这个词汇项）依赖链就断了。**消除路径优于增设守卫。**
 9. 同一轮里还有一次更贵的漂移：曾在 C++ 里复刻 `normalize_answer`，14/555 案不一致，根因是 Python 正则的 `\w` 是 Unicode 感知的（U+2019 `’` 不是词字符，所以 `the’` 里的 `the` 会被当独立词删掉），而 C++ 版为了让 `éa` 不被拆开把 >= 0x80 的字节一律当词字符。精确复刻需要 UTF-8 解码加 Unicode 类别表，为一个**只报告、不进 fitness** 的指标付这个代价不值得，因此把文本相似度整个移出 C++，只留 Python 一份实现。
 
 5. 第 10 项写测试时我自己犯了两次错，都是**测试错而不是实现错**：一是 `app_child` 没登记就去 Certify，导致它在第一步就被拒、根本没走到派生前提那条检查（假通过）；二是漏算了另一条也依赖 `stake(0,1)` 的证书，把撤销数写成 2 而实际是 3。两处都靠 RED 暴露。
@@ -237,7 +243,13 @@ scripts/check_kernel_contract.sh      # 全绿退出 0，任一 RED 退出 1
    - `narrative_token_f1` **不在 C++ 里**，改由 `eval/answer_metrics.py` 计算，理由见上面第 9 条细节；`K1Components` 已移除该字段
    - `ComposeFitness` 返回类型从 `std::optional<double>` 改成 `std::optional<FitnessKey>`。字典序压成单个 double 必须选权重，而任何权重都会让低位在高位接近时翻盘（权重 0.9/0.1 时 coverage 差 0.05 可被 path_f1 差 0.45 翻盘）。`CompareFitness` 用精确相等而非 epsilon，因为带 epsilon 的比较不满足传递性，会让排序结果依赖比较顺序
 
-   剩下未做的 Kernel 工作：`Check` 的 `kControl` 与 `kRival` 两类 objection 仍返回 `kUnavailable`（§10.3）；`Ground` 与 `Check` 尚未按实际图操作量计费（§10.7）。
+   剩下未做的 Kernel 工作：`Check` 的 `kControl` 与 `kRival` 两类 objection 仍返回 `kUnavailable`（§10.3）。这两类在 FinReflectKG 上都用不上（该数据集无 validated negative controls，`A⁻_vis` 恒空；`kRival` 需要多条认证链），真正需要它们是在合成 gMark 图上，因此留到 `SyntheticGMarkLoader` 那一批一起做。
+
+3. ~~手写 Solver v0~~ → `solver/include/rsi/solver/v0.h` + `solver/src/v0.cc`，32 条断言，pin 第 18 项。
+   **它是测试夹具，不是演化第 0 代**（见 architecture.md §11 的对照表）：不进 archive、不参与演化、`solver_version` 是常量 `"handwritten-v0"` 而非 patch 链哈希。
+   v0 刻意做得很笨：只用 guidance 通道提议模板，不做局部规则挖掘、不做 objection 排序、不做模板缓存、单轮即止、每个认证应用单独成一条链不做多跳组装。这样它与后续变体的差异才全部来自策略而不是实现质量，G1 才有意义。
+   v0 **不提供内部度量**（`MakeMetrics` 返回空集）。若它自带一个 `a_obs` 实现，G1 测出的方差就分不清是来自调度策略还是来自度量实现，两个变量混在一起。
+   一条设计修正：v0 原本在 guidance 无产出时提前 return，跳过了合成与 Finalize，于是「无模板可用」与「Solver 崩在中途」在输出上不可区分（两者都给出空 Solution）。改成任何情况都走完合成与定稿自检，`trace_.finalized_ok` 才有区分力。
 3. **最笨的 Solver v0（手写）**。
    ⚠ 这一条与 `architecture.md` §11「Solver 初始版由 LLM_author 借助 Improver 产出」看似冲突，实际是两个不同的东西，必须分清：
 

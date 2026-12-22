@@ -28,18 +28,6 @@ namespace rsi::kernel {
 // Instance 声明
 // ---------------------------------------------------------------------------
 
-// 预算向量 B。论文 §4：按分量比较，不是标量。
-struct Budget {
-  double limit[kCostComponentCount] = {0.0};
-
-  // 预留给定稿与合成。论文 §4：reserve 保证搜索预算耗尽后仍能完成 finalization。
-  // 以比例声明而非绝对值，便于跨实例复用同一份声明。
-  double finalization_reserve_ratio = 0.0;
-
-  // ledger 对每个动作收取的下界 ε > 0，保证严格预算进展 → 终止。
-  double min_charge_epsilon = 1.0;
-};
-
 // golden 答案的一个实体，按路径位置标识。
 //
 // 槽数是**变长**的。实测 FinReflectKG-MultiHopQA 555 案：

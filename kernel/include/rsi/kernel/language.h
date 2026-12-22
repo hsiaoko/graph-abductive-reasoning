@@ -336,6 +336,23 @@ struct Solution {
 double ClaimTextCoverage(const Answer& answer,
                          std::vector<std::string>* violations = nullptr);
 
+// 边事实的规范标识，形如 "e(3,17,42)"（src, label, dst）。
+//
+// 为什么必须有这一个函数：叶前提以字符串形式出现在两处——Solver 提交
+// CertifyRequest::leaf_premises，Kernel 拿它与 E_O 比对。两侧各拼一次字符串
+// 就必然漂移，而漂移的后果是**所有叶前提都不在 E_O 里**，于是每个 Certify
+// 都被拒，端到端跑不出任何证书。那看起来像「推理能力不足」，
+// 实际是两处格式串不一致。
+//
+// 用 "e(...)" 前缀而不是裸 "3,17,42"，是为了将来属性事实
+// （形如 "a(3,amount,100)"）能共存于同一个 E_O 集合而不歧义。
+std::string EdgeFactId(VertexId src, SymbolId label, VertexId dst);
+
+// EdgeFactId 的逆。解析失败返回 false。
+// 与 EdgeFactId 成对出现，避免调用方自己写解析而产生第二份格式约定。
+bool ParseEdgeFactId(const std::string& text, VertexId* src, SymbolId* label,
+                     VertexId* dst);
+
 }  // namespace rsi::kernel
 
 #endif  // RSI_KERNEL_LANGUAGE_H_

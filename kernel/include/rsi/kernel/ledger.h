@@ -15,8 +15,11 @@
 
 #include <cstddef>
 
-#include "rsi/kernel/harness_api.h"  // Budget
-#include "rsi/kernel/solver_api.h"   // LedgerView
+// 只依赖 types.h（Budget 与 CostComponent）与 solver_api.h（LedgerView）。
+// **不得** include harness_api.h：那是 golden 侧头文件，一旦进来，
+// 任何 include ledger.h 的代码都会传递拿到 golden 类型，
+// 而按字面 grep 查不出来。Budget 因此住在 types.h。
+#include "rsi/kernel/solver_api.h"  // LedgerView
 #include "rsi/kernel/types.h"
 
 namespace rsi::kernel {

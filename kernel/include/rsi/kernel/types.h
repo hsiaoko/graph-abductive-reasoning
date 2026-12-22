@@ -216,6 +216,25 @@ inline constexpr bool IsValidCostComponent(CostComponent c) noexcept {
   return static_cast<std::uint8_t>(c) < static_cast<std::uint8_t>(CostComponent::kCount);
 }
 
+// 预算向量 B。论文 §4：按分量比较，不是标量。
+//
+// 放在 types.h 而不是 harness_api.h，是因为 Ledger（Kernel 内部）也要用它，
+// 而 harness_api.h 是 golden 侧头文件、solver/ 不得 include。
+// 若 Budget 留在 harness_api.h，依赖链会变成
+//   solver 测试 → kernel_runtime.h → ledger.h → harness_api.h
+// 于是 golden 侧类型经传递 include 泄进 solver/，而按字面 grep 查不出来。
+// 把词汇项放回词汇表就断掉了这条链，比加一道检查去管它更省事也更彻底。
+struct Budget {
+  double limit[kCostComponentCount] = {0.0};
+
+  // 预留给定稿与合成。论文 §4：reserve 保证搜索预算耗尽后仍能完成
+  // finalization。以比例声明而非绝对值，便于跨实例复用同一份声明。
+  double finalization_reserve_ratio = 0.0;
+
+  // ledger 对每个动作收取的下界 ε > 0，保证严格预算进展 → 终止。
+  double min_charge_epsilon = 1.0;
+};
+
 }  // namespace rsi::kernel
 
 #endif  // RSI_KERNEL_TYPES_H_

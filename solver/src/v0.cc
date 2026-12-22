@@ -1,0 +1,167 @@
+#include "rsi/solver/v0.h"
+
+#include <string>
+#include <variant>
+
+namespace rsi::solver {
+
+namespace k = rsi::kernel;
+
+k::SolverBase::Identity SolverV0::identity() const noexcept {
+  Identity id;
+  // 手写夹具的版本号是常量，不含 patch 链哈希。
+  // 演化个体的 solver_version 必须是 patch 链的哈希（见 SolverBase::Identity
+  // 的注释），因为递增整数在 archive 分叉时会碰撞。v0 不进 archive，
+  // 所以常量是可接受的，但刻意用不同的前缀以免与演化个体混淆。
+  id.solver_version = "handwritten-v0";
+  id.prompt_version = "v0-fixed";
+  id.kernel_abi_version = "v0";
+  return id;
+}
+
+std::vector<std::unique_ptr<k::Metric>> SolverV0::MakeMetrics() { return {}; }
+
+k::Solution SolverV0::Run(k::SolverApi& api,
+                          const k::Observation& observation) {
+  trace_ = Trace{};
+  k::Solution solution;
+
+  // --- 1. 提议模板 -------------------------------------------------------
+  //
+  // v0 只用 guidance 通道。Σ_tr = ∅ 使 trusted-rule 实例化通道恒空，
+  // 而局部规则挖掘需要跨案累积的 anchor group（论文要求 |V_g| ≥ n_mine），
+  // 单次 Run 拿不到，且其产出应进 Instance::statistical_rules 而非由
+  // Solver 现场挖——Instance 声明是 Solver 不可写的。
+  k::GuidanceRequest request;
+  request.kind = k::GuidanceRequest::Kind::kProposeTemplate;
+  request.goal_condition = observation.goal_condition;
+  const k::GuidanceResponse response = api.RequestGuidance(request);
+  trace_.guidance_calls = 1;
+  if (response.used_fallback) trace_.guidance_fallbacks = 1;
+  trace_.templates_proposed = response.proposed_rules.size();
+
+  // 不提前返回。即使一条模板都没有，也要走完合成与定稿自检，
+  // 产出一个合规的空答案。
+  //
+  // 提前返回会让「无模板可用」与「Solver 崩在中途」在输出上不可区分：
+  // 两者都给出空 Solution，但前者是合法结果、后者是故障。
+  // 走完 Finalize 后 trace_.finalized_ok 才有意义——它区分的是
+  // 「交出了一份通过 K2 的（可能为空的）答案」与「什么都没交」。
+
+  // --- 2. 对每个 anchor × 每条模板，Ground 后逐个发证 ---------------------
+  for (const k::VertexId anchor : observation.anchors) {
+    if (api.ledger().search_budget_exhausted()) break;
+
+    for (const k::Rule& rule : response.proposed_rules) {
+      if (api.ledger().search_budget_exhausted()) break;
+      if (rule.pattern.query_vars.empty()) continue;
+      const int root_var = rule.pattern.root_var;
+      if (root_var < 0 ||
+          static_cast<std::size_t>(root_var) >= rule.pattern.query_vars.size()) {
+        continue;
+      }
+
+      k::Motif motif;
+      motif.rule = rule;
+      motif.goal_condition = observation.goal_condition;
+      // Ground 要求根已绑定（论文的 A(μ) 是与 θ 一致的完整 grounding 集合，
+      // 而枚举必须从确定的根出发）。
+      motif.theta.entries.emplace_back(root_var, anchor);
+
+      const k::GroundingResult grounded = api.Ground(motif);
+      ++trace_.ground_calls;
+      if (!grounded.ok) continue;
+
+      for (const auto& app : grounded.applications) {
+        ++trace_.applications_grounded;
+        if (app.state != k::ApplicationState::kLocallyChecked) continue;
+        ++trace_.applications_locally_checked;
+
+        // --- 3. Certify ---
+        k::CertifyRequest creq;
+        creq.application_id = app.application_id;
+        creq.motif = motif;
+        creq.grounding = app.binding;
+        creq.target_anchor = anchor;
+        // 叶前提 = grounding 下所有正边原子对应的边事实。
+        // 标识必须用 Kernel 的 EdgeFactId 生成，两侧各拼一次字符串必然漂移，
+        // 而漂移的后果是所有 Certify 都被拒、看起来像推理能力不足。
+        for (const k::Atom& atom : rule.pattern.antecedent) {
+          if (atom.negated) continue;
+          const auto* e = std::get_if<k::EdgePredicate>(&atom.body);
+          if (e == nullptr) continue;  // 属性原子不是边事实
+          const auto src = app.binding.Lookup(e->var_src);
+          const auto dst = app.binding.Lookup(e->var_dst);
+          if (!src.has_value() || !dst.has_value()) continue;
+          creq.leaf_premises.push_back(k::EdgeFactId(*src, e->label, *dst));
+        }
+
+        const k::CertifyResult certified = api.Certify(creq);
+        ++trace_.certify_calls;
+        if (!certified.ok ||
+            certified.state != k::ApplicationState::kCertified) {
+          continue;
+        }
+        ++trace_.certificates_issued;
+
+        // --- 4. 组链 ---
+        // v0 每个认证应用单独成一条链，不做多跳组装。
+        // 多跳需要「上一步的结论作为下一步的前提」，那要求 motif 的 head
+        // 与下一个 motif 的前提对齐，v0 刻意不做——它是基线低点。
+        k::Chain chain;
+        chain.target_anchor = anchor;
+        chain.steps = {certified.certificate};
+        chain.retained_motifs = {motif};
+
+        const k::AssembleResult assembled = api.Assemble(chain);
+        if (!assembled.ok) continue;
+        ++trace_.chains_assembled;
+        solution.certified_chains.push_back(chain);
+      }
+    }
+  }
+
+  // --- 5. 合成答案 ---
+  //
+  // 文本必须恰好是各 claim_text 的拼接，且每个 claim 记录自己的字符区间。
+  // K2 的第五条要求非空白字符 100% 被已注册 claim 覆盖，因此连接词不能
+  // 游离在 claim 之外——这里干脆不加连接词。
+  {
+    std::string text;
+    for (const k::Chain& chain : solution.certified_chains) {
+      for (const k::CertificateRef ref : chain.steps) {
+        k::Answer::Claim claim;
+        claim.certificate = ref;
+        // 读法取自底层规则，绝不升级。Σ_tr = ∅ 时任何 kTrusted 都会被 K2 拒。
+        claim.reading = k::Reading::kProposed;
+        for (const k::Motif& motif : chain.retained_motifs) {
+          claim.reading = motif.rule.reading;
+          break;
+        }
+        claim.text_begin = text.size();
+        // 用 id 而不是实体名：Solver 拿不到顶点名（SchemaView 只给符号名），
+        // 而编造名字会让答案文本与认证内容脱节。
+        claim.claim_text = "chain_to_" + std::to_string(chain.target_anchor) +
+                           "_cert_" + std::to_string(ref.id) + " ";
+        claim.text_end = claim.text_begin + claim.claim_text.size();
+        text.append(claim.claim_text);
+        solution.answer.claims.push_back(claim);
+      }
+    }
+    solution.answer.text = text;
+    // 保守：不声称机制唯一，也不声称完全认证。
+    // 两者都是 K2 的检查触发开关，v0 没有依据支持任何一条。
+    solution.answer.claims_unique_mechanism = false;
+    solution.answer.claims_full_certification = false;
+  }
+
+  // --- 6. 定稿自检 ---
+  // 从预留预算扣，因此即使搜索预算耗尽也能执行。
+  (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
+  const k::FinalizeResult finalized = api.Finalize(solution);
+  trace_.finalized_ok = finalized.contract_satisfied;
+  trace_.finalize_violations = finalized.violations;
+  return solution;
+}
+
+}  // namespace rsi::solver
