@@ -13,59 +13,27 @@
 // 它刻意做得很笨：只用 guidance 通道提议模板，不做局部规则挖掘，
 // 不做 objection 排序优化，不做模板缓存，单轮即止。
 // 这样它与后续变体的差异才全部来自策略，而不是来自实现质量。
+//
+// **实现上是 PolicySolver 的默认策略特例**，不是一份独立代码。
+// 理由见 policy_solver.h：变体间的分差必须全部来自策略，
+// 若 v0 与其余变体各写一份骨架，分差里就混进了实现漂移，
+// 而 G1 病因 (b)（「变体差异没传导到行为」）的判定正依赖动作序列可比。
 #ifndef RSI_SOLVER_V0_H_
 #define RSI_SOLVER_V0_H_
 
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "rsi/kernel/solver_api.h"
+#include "rsi/solver/policy_solver.h"
 
 namespace rsi::solver {
 
-class SolverV0 final : public rsi::kernel::SolverBase {
+class SolverV0 final : public PolicySolver {
  public:
-  SolverV0() = default;
+  // 默认 Policy 即 v0 的行为：用 guidance、不截断模板、不限 beam、不去重。
+  SolverV0() : PolicySolver("v0", Policy{}) {}
 
-  Identity identity() const noexcept override;
-
-  // v0 不提供内部度量：返回空集是合法的，Kernel 只在**超过**上限时拒绝。
-  //
-  // 这是刻意的。v0 的职责是打通链路，不是提供质量信号；
-  // 若它自带一个 a_obs 实现，G1 测出的方差就分不清是来自调度策略
-  // 还是来自度量实现，两个变量混在一起。
-  std::vector<std::unique_ptr<rsi::kernel::Metric>> MakeMetrics() override;
-
-  rsi::kernel::Solution Run(rsi::kernel::SolverApi& api,
-                            const rsi::kernel::Observation& observation) override;
-
-  // 上一次 Run 的诊断计数。写入 provenance，也是 G1 判断
-  // 「变体差异有没有传导到行为」的依据（architecture.md §14.1 的病因 b）。
-  struct Trace {
-    std::size_t templates_proposed = 0;
-    std::size_t ground_calls = 0;
-    // head 的绑定成功从 Observation::facts 里读出来的次数。
-    //
-    // 与 ground_calls 的差值就是「退回把 root_var 绑到 anchor」的次数。
-    // 这个计数必须能看见：绑错位置会让 Ground 产出 0 个应用，
-    // 而 0 个应用与「图里确实没有匹配」在其余计数上完全一样，
-    // 且空 Solution 平凡通过 K2，整条链路看起来是通的。
-    std::size_t head_bound_from_facts = 0;
-    std::size_t applications_grounded = 0;
-    std::size_t applications_locally_checked = 0;
-    std::size_t certify_calls = 0;
-    std::size_t certificates_issued = 0;
-    std::size_t chains_assembled = 0;
-    std::size_t guidance_calls = 0;
-    std::size_t guidance_fallbacks = 0;
-    bool finalized_ok = false;
-    std::vector<std::string> finalize_violations;
-  };
-  const Trace& trace() const noexcept { return trace_; }
-
- private:
-  Trace trace_;
+  // 向后兼容的别名。Trace 现在定义在 PolicySolver 上，
+  // 因为所有变体共用同一套诊断计数——G1 要跨变体比对动作序列，
+  // 每个变体各有一套字段就没法比。
+  using Trace = PolicySolver::Trace;
 };
 
 }  // namespace rsi::solver

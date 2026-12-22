@@ -167,22 +167,63 @@ def extract_json(text: str):
     return json.loads(text[begin:end + 1])
 
 
-def offline_templates(goal: str) -> list:
+def offline_templates(goal: str, schema: dict | None = None,
+                      top: int = 8) -> list:
     """手写基线模板。不调 LLM，用于打通链路与当对照臂。
 
-    刻意写得朴素：只用最常见的关系，结构是「某主体与 x0 有关系，
-    且该主体与 x1 有关系，故 x0 {goal} x1」。这是最弱的一类假设，
-    因此如果 LLM 提议的模板打不过它，就说明提议通道没有贡献。
+    刻意写得朴素：结构都是「x2 与 x0 有某种关系，故 x0 {goal} x1」，
+    即一跳前件。这是最弱的一类假设，因此如果 LLM 提议的模板打不过它，
+    就说明提议通道没有贡献。
+
+    为什么要有**多条**而不是一条：G1 的一个变体轴是「提议的选择与顺序」
+    （Policy::max_templates），只有一条模板时 first_template /
+    first3_templates / all 三个变体行为完全相同，而把行为一致的变体
+    同时放进变体间方差 V_b 会凭空稀释它——它们对均值贡献相同、
+    对离差贡献为 0，于是 V_b/V_w 的门槛被无谓地抬高。
+
+    关系的选择依据是**频次排名**，只读 schema，不读 golden：
+    这与真实 LLM 提议器拿到的信息完全一致（见 PROMPT_TEMPLATE），
+    因此不构成标签泄漏。需要说明的是频次与 golden 用到的关系**相关**
+    （实测 golden 的 8 种关系全在频次前 200），但相关不等于泄漏——
+    「常用关系更可能出现在解释里」是先验，不是从答案反推的。
+
+    类型一律留空（= 不受约束）。给 x2 硬编一个类型是拿猜测当约束：
+    基线模板原本写死 x2:PERSON，而 golden 首跳是 regulates / depends_on
+    的案里 x2 多半是 ORG，类型检查会把全部匹配刷掉，
+    于是分数低得无法归因——分不清是「假设错了」还是「类型猜错了」。
+
+    schema 为 None 时退回单条 has_stake_in 模板（保持旧调用点可用）。
     """
-    return [{
-        "id": "baseline_1",
-        "vars": [{"name": "x0", "type": "ORG"},
-                 {"name": "x1", "type": "FIN_METRIC"},
-                 {"name": "x2", "type": "PERSON"}],
-        "antecedent": [{"src": "x2", "dst": "x0", "rel": "has_stake_in",
-                        "negated": False}],
-        "head": {"src": "x0", "dst": "x1", "rel": goal},
-    }]
+    if schema is None:
+        return [{
+            "id": "baseline_1",
+            "vars": [{"name": "x0", "type": "ORG"},
+                     {"name": "x1", "type": "FIN_METRIC"},
+                     {"name": "x2", "type": "PERSON"}],
+            "antecedent": [{"src": "x2", "dst": "x0", "rel": "has_stake_in",
+                            "negated": False}],
+            "head": {"src": "x0", "dst": "x1", "rel": goal},
+        }]
+
+    # goal 本身不进前件池：「用 {goal} 解释 {goal}」是循环的，
+    # 而它恰好也是被掩掉的那条边，提出来只会被 Certify 拒掉、白耗预算。
+    rels = [r for r, _ in schema.get("edge_types", []) if r != goal][:top]
+    templates = []
+    for rel in rels:
+        # 两个方向都提：rel(x2, x0) 与 rel(x0, x2)。
+        # 只提一个方向等于替 LLM 决定了关系的方向性，
+        # 而这个信息 schema 里没有（频次表不区分主宾）。
+        for i, (src, dst) in enumerate((("x2", "x0"), ("x0", "x2"))):
+            templates.append({
+                "id": f"baseline_{rel}_{i}",
+                "vars": [{"name": "x0", "type": ""},
+                         {"name": "x1", "type": ""},
+                         {"name": "x2", "type": ""}],
+                "antecedent": [{"src": src, "dst": dst, "rel": rel,
+                                "negated": False}],
+                "head": {"src": "x0", "dst": "x1", "rel": goal},
+            })
+    return templates
 
 
 def to_cache_tsv(templates: list, goal: str, valid_types: set,
@@ -210,8 +251,11 @@ def to_cache_tsv(templates: list, goal: str, valid_types: set,
         if len(set(names)) != len(names):
             dropped.append((tid, "变量名重复"))
             continue
+        # 空类型 = 不受约束（C++ 侧 kInvalidSymbol 的语义，见
+        # guidance_cache.cc 的 VAR 分支与 match_query_cpu.cc 的 TypeOk）。
+        # 这里必须放行空串，否则通配模板会在写盘前就被自己的过滤器丢掉。
         bad_type = [v.get("type") for v in variables
-                    if v.get("type") not in valid_types]
+                    if v.get("type") and v.get("type") not in valid_types]
         if bad_type:
             dropped.append((tid, f"顶点类型不在 schema 里：{bad_type}"))
             continue
@@ -273,6 +317,9 @@ def main() -> int:
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--offline", action="store_true",
                     help="不调 LLM，产出手写基线模板")
+    ap.add_argument("--offline-top", type=int, default=8,
+                    help="离线模式用频次前 N 种关系各生成 2 个方向的模板，"
+                         "共 2N 条。G1 的 max_templates 轴需要多于一条模板")
     ap.add_argument("--save-raw", default="",
                     help="把 LLM 原始输出存到此路径，供诊断")
     args = ap.parse_args()
@@ -300,8 +347,9 @@ def main() -> int:
           f"{len(valid_rels)} 种关系（按频次取前 {args.top_relations}）")
 
     if args.offline:
-        templates = offline_templates(args.goal)
-        print(f"离线模式：{len(templates)} 条手写基线模板")
+        templates = offline_templates(args.goal, schema, args.offline_top)
+        print(f"离线模式：{len(templates)} 条手写基线模板"
+              f"（频次前 {args.offline_top} 种关系 × 2 个方向）")
     else:
         api_key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get(
             "DASHSCOPE_API_KEY")

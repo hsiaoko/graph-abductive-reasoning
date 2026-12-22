@@ -781,6 +781,66 @@ K1/K2 从未在真实数据上跑过。本轮补齐：`IrInstanceLoader`（case 
 （k1.h 与 k1.cc 的注释都引用了它，但字段根本不存在；
 `ComposeFitness` 需要它来区分「不可评分」与「得了 0 分」）。
 
+### 15.6 G1 通过（2026-12-22）
+
+7 个手写变体 × 5 seed × 3 个子集尺寸 = 105 次运行，判据 V_b/V_w ≥ 3：
+
+| 子集 n | V_b/V_w（全部 7 变体） | V_b/V_w（**排除负对照**） | 结论 |
+|---|---|---|---|
+| 40 | 309.78 | 12.02 | ✅ |
+| 100 | 232.11 | 8.75 | ✅ |
+| 200 | 471.71 | 23.26 | ✅ |
+
+完整报告与逐 run 数据见 `eval/g1/report.md`（由 `tools/run_g1.py --reuse` 可重算）。
+
+**V_w 的口径**：流水线是确定性的，同一变体重复跑逐字相同，run 间方差恒为 0，
+§14.1 原文的「跑 k ≥ 5 次」在这种情况下测不出东西。因此 V_w 取自
+**评测子集抽样**（一次 run = 一个随机子集），依据是 §8.3 本来就把评测集
+大小设成设计变量（S1/S2/S3），所以「抽到哪些案」正是选择过程真实面对的噪声。
+**这是乐观上界**：LLM_reason 接入在线采样后会多出一个噪声源，G1 必须重测。
+
+**三种病因全部排除**：(a) 各变体均值最大 0.60–0.67，远未饱和；
+(b) 7/7 个变体的动作剖面互不相同（链数、graph_op、预算耗尽率都不同），
+差异确实传导到了行为；(c) 逐案 coverage 在 0 与 1 之间有大量中间值，未退化。
+
+**G3 负对照预检通过**：`no_guidance`（禁用全部提议通道）在所有 105 个 run 上
+mean coverage 恒为 0。它连 `RequestGuidance` 都不发——发了再丢掉会照旧扣
+kModelCall 预算，负对照成本非零就与「根本没提议」在账本上不可区分。
+
+#### 两个必须与结论一起读的限定
+
+**一、覆盖的轴只有 2/5。** 变体族只动了 beam 宽度与质量阈值
+（`beam_cap` / `dedup_by_head`）和单通道内部的提议选择（`max_templates`）。
+objection 排序、Q⁺/Q⁻ 攻防切分、模板缓存复用三轴所需的机制还不存在
+（Solver 侧零行 objection 代码、只有一条提议通道、单次 Run 无跨轮状态）。
+**所以 G1 通过证明的是「这两个轴上有可爬坡度」，不是「Solver 空间有坡度」。**
+
+**二、`entity_coverage` 分不开所有策略差异。** `beam1`（窄 beam，根本不探索）
+与 `dedup`（全探索后过滤）在三个尺寸上 coverage **逐 seed 完全相同**，
+mean cost 却分别是 63 与 197（3.1×）。完整的 FitnessKey 第三键能分开它们，
+但 §14.1 指定的 G1 指标只看 coverage 就分不出。含义是：V_b/V_w 过线
+不代表选择流程能分辨所有真实差异，演化期若只按 coverage 选择，
+会把这两个当等价，丢掉一条真实的选择压力。
+
+#### 为让 G1 可测而做的两处修正
+
+**预算必须真正咬住。** 修之前 `beam_cap` 只在 grounding 层面截断，
+Ground 已把全部匹配枚举完、kGraphOp 照付，实测 all / beam4 / beam1 / dedup
+四个变体的 `spent_graph_op` 逐字相同（都是 98974）——beam 轴动不了主导成本。
+而预算不咬住时 `entity_coverage` 对链数**单调不减**（它是派生顶点集的成员判定），
+于是「多吐链」必然最高分，G1 会**保证通过且通过得毫无意义**：
+V_b 大只是因为它在测「谁吐得多」。修法是让 beam 满时**跳出模板循环**，
+并把额度调到真会咬住（graph_op/certificate/predicate_eval 各 300，
+实测 all 在 68/110 案上耗尽预算）。`solver/tests/variants_test.cc` 连账本
+消耗一起断言，负向验证：把 break 改回只跳 grounding 后 6 条断言 FAIL。
+
+**变体必须共用一份骨架。** `SolverV0` 因此改成 `PolicySolver` 的默认 Policy
+特例，7 个变体全是 `PolicySolver(name, Policy{...})` 的一行衍生类，
+249 行骨架里只有 5 处读 policy。若 v0 与变体是两份独立代码，
+分差里就混进「哪一份先修了某个 bug」，而病因 (b) 的判定依赖
+「比对各变体的实际动作序列」——两份实现连动作序列的定义都不一致。
+v0 原有的 32 条断言原样通过，即「骨架抽取没改变行为」的验证。
+
 ---
 
 ## 16. 文档状态
@@ -796,7 +856,8 @@ K1/K2 从未在真实数据上跑过。本轮补齐：`IrInstanceLoader`（case 
 
 代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（21 项检查 / 575 条断言，全绿）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（22 项检查 / 623 条断言，全绿）。
+G1 已通过（§15.6），G2 与 G3 待做。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、Ground/Check 的成本归因细化、

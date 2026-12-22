@@ -14,11 +14,14 @@
 //             --cases data/finreflectkg/cases.tsv
 //             --guidance data/finreflectkg/guidance.tsv
 //             --out /tmp/results.tsv
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -26,7 +29,7 @@
 #include "rsi/kernel/graph_ir.h"
 #include "rsi/kernel/guidance_cache.h"
 #include "rsi/kernel/harness.h"
-#include "rsi/solver/v0.h"
+#include "rsi/solver/variants.h"
 
 namespace {
 
@@ -44,6 +47,36 @@ struct Options {
   double budget_scale = 1.0;
   bool use_quality = false;
   bool cold = true;
+  // 随机抽取 sample 个案来跑，seed 决定抽到哪些。0 = 跑全部。
+  //
+  // 这不是为了省时间（555 案只要 3 秒），而是 G1 需要它：
+  // 整条流水线是确定性的，同一变体重复跑 5 次结果逐字相同，
+  // 于是 run 间方差恒为 0，V_b/V_w 无从计算。architecture.md §8.3
+  // 本来就把评测集大小设成设计变量（S1 小集 / S2 中集用于选择），
+  // 所以「抽到哪些案」正是选择过程真实面对的噪声来源。
+  std::size_t sample = 0;
+  unsigned long seed = 0;
+
+  // 分量级预算覆盖。0 = 用 DefaultBudget 的值。
+  //
+  // 为什么不用 --budget-scale：单一 scale 会同时缩放 kModelCall，
+  // 而一次 guidance 调用固定花 1.0，把它的额度缩到 1 以下会让提议通道
+  // 直接失效——于是「预算变紧」与「提议通道被关掉」两件事混在一起，
+  // 变体间的分差再也归因不到策略上。
+  double limit_graph_op = 0.0;
+  double limit_predicate_eval = 0.0;
+  double limit_certificate = 0.0;
+  double limit_model_call = 0.0;
+
+  // 答案文本的截断长度。0 = 不截断。
+  //
+  // 不截断时一个「全吐」变体能产出十万条链、答案文本几十 MB，
+  // 单个 TSV 字段直接撑爆（Python csv 默认上限 131072 字节，
+  // 读的时候报 field larger than field limit）。
+  // 截断后叙述类指标（eval/answer_metrics.py）在该文件上**无效**，
+  // 因此截断长度会写进文件头，且 answer_text_len 单独给一列——
+  // 长度是真值，文本只是诊断用的前缀。
+  std::size_t truncate_answer = 0;
 };
 
 void Usage(const char* argv0) {
@@ -51,7 +84,11 @@ void Usage(const char* argv0) {
                "用法：%s --graph-ir DIR --cases FILE --out FILE\n"
                "      [--guidance FILE] [--graph-version NAME] [--solver NAME]\n"
                "      [--limit N] [--offset N] [--budget-scale X]\n"
-               "      [--use-quality] [--warm]\n",
+               "      [--sample N --seed S] [--use-quality] [--warm]\n"
+               "      [--limit-graph-op X] [--limit-predicate-eval X]\n"
+               "      [--limit-certificate X] [--limit-model-call X]\n"
+               "      [--truncate-answer N]\n"
+               "      Solver 变体名见 rsi::solver::VariantNames()\n",
                argv0);
 }
 
@@ -90,6 +127,28 @@ bool ParseArgs(int argc, char** argv, Options* o) {
     } else if (a == "--budget-scale") {
       if ((v = need(&i)) == nullptr) return false;
       o->budget_scale = std::strtod(v, nullptr);
+    } else if (a == "--sample") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->sample = static_cast<std::size_t>(std::strtoull(v, nullptr, 10));
+    } else if (a == "--seed") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->seed = std::strtoul(v, nullptr, 10);
+    } else if (a == "--limit-graph-op") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->limit_graph_op = std::strtod(v, nullptr);
+    } else if (a == "--limit-predicate-eval") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->limit_predicate_eval = std::strtod(v, nullptr);
+    } else if (a == "--limit-certificate") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->limit_certificate = std::strtod(v, nullptr);
+    } else if (a == "--limit-model-call") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->limit_model_call = std::strtod(v, nullptr);
+    } else if (a == "--truncate-answer") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->truncate_answer =
+          static_cast<std::size_t>(std::strtoull(v, nullptr, 10));
     } else if (a == "--use-quality") {
       o->use_quality = true;
     } else if (a == "--warm") {
@@ -102,19 +161,30 @@ bool ParseArgs(int argc, char** argv, Options* o) {
   return !o->graph_ir.empty() && !o->cases.empty() && !o->out.empty();
 }
 
-// v0 是进程内直接构造的手写夹具，不走 dlopen。
+// 按名字从变体注册表取 Solver。进程内直接构造，不走 dlopen。
 //
 // solver_path 被忽略而不是报错：A′ 方案里演化个体是独立动态库，
 // 工厂要 dlopen + 取符号，届时本类会被替换。现在就把 path 当错误会让
 // 之后换成动态库时所有调用点都要改。
-class V0SolverFactory final : public k::SolverFactory {
+//
+// 名字解析失败必须在**这里**失败，不能退回某个默认变体：
+// 猜错名字会让「跑了 beam1」静默变成「跑了 all」，
+// 而两者分数不同，报告里看不出任何区别。
+class VariantFactory final : public k::SolverFactory {
  public:
   std::unique_ptr<k::SolverBase> Create(const std::string& solver_path,
                                         std::string* error) override {
     (void)solver_path;
-    if (error != nullptr) error->clear();
-    return std::make_unique<rsi::solver::SolverV0>();
+    auto solver = rsi::solver::CreateVariant(name_);
+    if (solver == nullptr && error != nullptr) {
+      *error = "未知的 Solver 变体名：" + name_;
+    }
+    return solver;
   }
+  explicit VariantFactory(std::string name) : name_(std::move(name)) {}
+
+ private:
+  std::string name_;
 };
 
 // 取路径最后一段，用来给图版本起一个默认名字。
@@ -142,7 +212,8 @@ const char* const kColumns =
     "spent_predicate_eval\tspent_certificate\tspent_invalidation\tspent_wall\t"
     "reserve_graph_op\treserve_model_call\treserve_predicate_eval\t"
     "reserve_certificate\treserve_invalidation\treserve_wall\t"
-    "wall_ms\tanswer_text\tgolden_answer_text\tquestion_text\tfailure_reason";
+    "wall_ms\tanswer_text_len\tanswer_text_truncated\tanswer_text\t"
+    "golden_answer_text\tquestion_text\tfailure_reason";
 
 std::size_t CountColumns(const char* header) {
   std::size_t n = 1;
@@ -243,10 +314,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::size_t columns = CountColumns(kColumns);
-  // 两组分量列之后还有 wall_ms / answer_text / golden_answer_text /
-  // question_text / failure_reason 五列。这条核对让「加了分量忘了加列名」
-  // 在启动时就失败，而不是产出一份列数不对的文件。
-  const std::size_t expect = kSpentFirst + 2 * k::kCostComponentCount + 5;
+  // 两组分量列之后还有 wall_ms / answer_text_len / answer_text_truncated /
+  // answer_text / golden_answer_text / question_text / failure_reason 七列。
+  // 这条核对让「加了列忘了改表头」在启动时就失败，
+  // 而不是产出一份列数不对、Python 侧静默错位的文件。
+  const std::size_t expect = kSpentFirst + 2 * k::kCostComponentCount + 7;
   if (expect != columns) {
     std::fprintf(stderr, "列定义与表头不一致：表头 %lu 列，枚举推出 %lu 列\n",
                  static_cast<unsigned long>(columns),
@@ -254,10 +326,12 @@ int main(int argc, char** argv) {
     return 1;
   }
   const std::size_t kWallMs = kSpentFirst + 2 * k::kCostComponentCount;
-  const std::size_t kAnswerText = kWallMs + 1;
-  const std::size_t kGoldenText = kWallMs + 2;
-  const std::size_t kQuestion = kWallMs + 3;
-  const std::size_t kFailureReason = kWallMs + 4;
+  const std::size_t kAnswerLen = kWallMs + 1;
+  const std::size_t kAnswerTrunc = kWallMs + 2;
+  const std::size_t kAnswerText = kWallMs + 3;
+  const std::size_t kGoldenText = kWallMs + 4;
+  const std::size_t kQuestion = kWallMs + 5;
+  const std::size_t kFailureReason = kWallMs + 6;
 
   // --- 1. 图 IR -----------------------------------------------------------
   k::GraphIr ir;
@@ -324,16 +398,40 @@ int main(int argc, char** argv) {
 
   const k::DefaultHarness::SharedGraph graphs(&ir);
   k::DefaultHarness harness(&graphs, channel.get());
-  V0SolverFactory factory;
+  VariantFactory factory(opt.solver);
 
   k::ObjectiveSpec objective = k::DefaultObjective();
   objective.use_quality = opt.use_quality;
 
-  const std::vector<std::string> case_ids =
-      registered->ListCases(opt.cases, &error);
+  std::vector<std::string> case_ids = registered->ListCases(opt.cases, &error);
   if (case_ids.empty()) {
     std::fprintf(stderr, "没有可跑的案例：%s\n", error.c_str());
     return 1;
+  }
+
+  // --sample 与 --limit/--offset 互斥。三者都在挑「跑哪些案」，
+  // 叠加起来的语义没人说得清，而说不清的口径会让两次实验不可比。
+  if (opt.sample != 0 && (opt.limit != 0 || opt.offset != 0)) {
+    std::fprintf(stderr, "--sample 不能与 --limit/--offset 同时使用\n");
+    return 2;
+  }
+  if (opt.sample != 0 && opt.sample < case_ids.size()) {
+    // 洗牌下标而不是案号：案号是字符串，字典序会把 "10" 排在 "2" 前，
+    // 直接 shuffle 案号再排序会破坏与全量跑的可比性。
+    std::vector<std::size_t> idx(case_ids.size());
+    for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    // mt19937 的算法由标准规定，同一 seed 在任何实现上给出同一序列，
+    // 因此抽样可复现。换成 rand() 或依赖 unordered 容器迭代序就不可复现了。
+    std::mt19937 rng(static_cast<std::uint32_t>(opt.seed));
+    std::shuffle(idx.begin(), idx.end(), rng);
+    idx.resize(opt.sample);
+    std::sort(idx.begin(), idx.end());
+    std::vector<std::string> picked;
+    picked.reserve(idx.size());
+    for (const std::size_t i : idx) picked.push_back(case_ids[i]);
+    case_ids.swap(picked);
+    std::fprintf(stderr, "抽样：%lu 案（seed=%lu）\n",
+                 static_cast<unsigned long>(case_ids.size()), opt.seed);
   }
 
   std::ofstream out(opt.out, std::ios::binary);
@@ -341,7 +439,21 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "无法写 %s\n", opt.out.c_str());
     return 1;
   }
-  out << "# tools/run_cases.cc 的输出。逐案一行，字段名见下一行。\n"
+  out << "# tools/run_cases.cc 的输出。逐案一行，字段名见下方表头行。\n"
+      << "# solver=" << opt.solver << "  seed=" << opt.seed
+      << "  sample=" << (opt.sample == 0 ? "all" : std::to_string(opt.sample))
+      << "  budget_scale=" << opt.budget_scale
+      << "  cold=" << (opt.cold ? 1 : 0) << "\n"
+      << "# 预算额度 graph_op/pred_eval/cert/model_call = "
+      << k::DefaultBudget(opt.budget_scale)
+             .limit[static_cast<std::size_t>(k::CostComponent::kGraphOp)]
+      << "/" << opt.limit_predicate_eval << "/" << opt.limit_certificate << "/"
+      << opt.limit_model_call << "（0 表示用默认值）\n"
+      << "# truncate_answer=" << opt.truncate_answer
+      << (opt.truncate_answer != 0
+              ? "  ⚠ 答案文本被截断，叙述类指标在本文件上无效"
+              : "")
+      << "\n"
       << "# status: ok = 跑完且 K2 通过；excluded = 无 golden，未运行"
          "（仍占一行，让分母可见）；failed = 运行了但不可评分，原因见 reason\n"
       << "# 叙述指标不在这里，由 eval/answer_metrics.py 读 answer_text 与 "
@@ -371,6 +483,17 @@ int main(int argc, char** argv) {
       continue;
     }
     instance.budget = k::DefaultBudget(opt.budget_scale);
+    // 分量级覆盖。ε 与 B_s 比例**不可覆盖**：ε 变小会破坏终止性证明的前提，
+    // B_s 比例变了会让定稿付不起，两者都属 params 的 frozen 实例参数。
+    auto override_limit = [&instance](k::CostComponent c, double v) {
+      if (v > 0.0) {
+        instance.budget.limit[static_cast<std::size_t>(c)] = v;
+      }
+    };
+    override_limit(k::CostComponent::kGraphOp, opt.limit_graph_op);
+    override_limit(k::CostComponent::kPredicateEval, opt.limit_predicate_eval);
+    override_limit(k::CostComponent::kCertificate, opt.limit_certificate);
+    override_limit(k::CostComponent::kModelCall, opt.limit_model_call);
     row.Set(kHasGolden, !instance.golden_path.entities.empty());
 
     // golden 未解析的案跑了也不可评分（ComposeFitness 会返回 nullopt）。
@@ -453,7 +576,15 @@ int main(int argc, char** argv) {
       row.Set(kReserveFirst + c, r.reserve_spent[c]);
     }
     row.Set(kWallMs, r.total_wall_ms);
-    row.SetEscaped(kAnswerText, r.solution.answer.text);
+    const std::string& text = r.solution.answer.text;
+    const bool truncated =
+        opt.truncate_answer != 0 && text.size() > opt.truncate_answer;
+    // 长度写**真值**，文本只写前缀。截断后叙述类指标失效，
+    // 但「答案有多长」这个量本身是 G1 诊断过生成的关键，不能一起丢。
+    row.Set(kAnswerLen, text.size());
+    row.Set(kAnswerTrunc, truncated);
+    row.SetEscaped(kAnswerText,
+                   truncated ? text.substr(0, opt.truncate_answer) : text);
     row.SetEscaped(kGoldenText, instance.golden_answer_text);
     row.SetEscaped(kQuestion, instance.question_text);
     row.SetEscaped(kFailureReason, r.failure_reason);

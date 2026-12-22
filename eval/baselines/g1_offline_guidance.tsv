@@ -1,0 +1,98 @@
+# guidance cache，由 tools/propose_templates.py 生成
+VERSION	1
+TEMPLATE	baseline_depends_on_0	discloses	0	proposed
+VAR	baseline_depends_on_0	0	x0	
+VAR	baseline_depends_on_0	1	x1	
+VAR	baseline_depends_on_0	2	x2	
+ATOM	baseline_depends_on_0	0	edge	2	0	depends_on			
+HEAD	baseline_depends_on_0	edge	0	1	discloses
+TEMPLATE	baseline_depends_on_1	discloses	0	proposed
+VAR	baseline_depends_on_1	0	x0	
+VAR	baseline_depends_on_1	1	x1	
+VAR	baseline_depends_on_1	2	x2	
+ATOM	baseline_depends_on_1	0	edge	0	2	depends_on			
+HEAD	baseline_depends_on_1	edge	0	1	discloses
+TEMPLATE	baseline_negatively_impacts_0	discloses	0	proposed
+VAR	baseline_negatively_impacts_0	0	x0	
+VAR	baseline_negatively_impacts_0	1	x1	
+VAR	baseline_negatively_impacts_0	2	x2	
+ATOM	baseline_negatively_impacts_0	0	edge	2	0	negatively_impacts			
+HEAD	baseline_negatively_impacts_0	edge	0	1	discloses
+TEMPLATE	baseline_negatively_impacts_1	discloses	0	proposed
+VAR	baseline_negatively_impacts_1	0	x0	
+VAR	baseline_negatively_impacts_1	1	x1	
+VAR	baseline_negatively_impacts_1	2	x2	
+ATOM	baseline_negatively_impacts_1	0	edge	0	2	negatively_impacts			
+HEAD	baseline_negatively_impacts_1	edge	0	1	discloses
+TEMPLATE	baseline_subject_to_0	discloses	0	proposed
+VAR	baseline_subject_to_0	0	x0	
+VAR	baseline_subject_to_0	1	x1	
+VAR	baseline_subject_to_0	2	x2	
+ATOM	baseline_subject_to_0	0	edge	2	0	subject_to			
+HEAD	baseline_subject_to_0	edge	0	1	discloses
+TEMPLATE	baseline_subject_to_1	discloses	0	proposed
+VAR	baseline_subject_to_1	0	x0	
+VAR	baseline_subject_to_1	1	x1	
+VAR	baseline_subject_to_1	2	x2	
+ATOM	baseline_subject_to_1	0	edge	0	2	subject_to			
+HEAD	baseline_subject_to_1	edge	0	1	discloses
+TEMPLATE	baseline_impacted_by_0	discloses	0	proposed
+VAR	baseline_impacted_by_0	0	x0	
+VAR	baseline_impacted_by_0	1	x1	
+VAR	baseline_impacted_by_0	2	x2	
+ATOM	baseline_impacted_by_0	0	edge	2	0	impacted_by			
+HEAD	baseline_impacted_by_0	edge	0	1	discloses
+TEMPLATE	baseline_impacted_by_1	discloses	0	proposed
+VAR	baseline_impacted_by_1	0	x0	
+VAR	baseline_impacted_by_1	1	x1	
+VAR	baseline_impacted_by_1	2	x2	
+ATOM	baseline_impacted_by_1	0	edge	0	2	impacted_by			
+HEAD	baseline_impacted_by_1	edge	0	1	discloses
+TEMPLATE	baseline_has_stake_in_0	discloses	0	proposed
+VAR	baseline_has_stake_in_0	0	x0	
+VAR	baseline_has_stake_in_0	1	x1	
+VAR	baseline_has_stake_in_0	2	x2	
+ATOM	baseline_has_stake_in_0	0	edge	2	0	has_stake_in			
+HEAD	baseline_has_stake_in_0	edge	0	1	discloses
+TEMPLATE	baseline_has_stake_in_1	discloses	0	proposed
+VAR	baseline_has_stake_in_1	0	x0	
+VAR	baseline_has_stake_in_1	1	x1	
+VAR	baseline_has_stake_in_1	2	x2	
+ATOM	baseline_has_stake_in_1	0	edge	0	2	has_stake_in			
+HEAD	baseline_has_stake_in_1	edge	0	1	discloses
+TEMPLATE	baseline_increase_0	discloses	0	proposed
+VAR	baseline_increase_0	0	x0	
+VAR	baseline_increase_0	1	x1	
+VAR	baseline_increase_0	2	x2	
+ATOM	baseline_increase_0	0	edge	2	0	increase			
+HEAD	baseline_increase_0	edge	0	1	discloses
+TEMPLATE	baseline_increase_1	discloses	0	proposed
+VAR	baseline_increase_1	0	x0	
+VAR	baseline_increase_1	1	x1	
+VAR	baseline_increase_1	2	x2	
+ATOM	baseline_increase_1	0	edge	0	2	increase			
+HEAD	baseline_increase_1	edge	0	1	discloses
+TEMPLATE	baseline_introduces_0	discloses	0	proposed
+VAR	baseline_introduces_0	0	x0	
+VAR	baseline_introduces_0	1	x1	
+VAR	baseline_introduces_0	2	x2	
+ATOM	baseline_introduces_0	0	edge	2	0	introduces			
+HEAD	baseline_introduces_0	edge	0	1	discloses
+TEMPLATE	baseline_introduces_1	discloses	0	proposed
+VAR	baseline_introduces_1	0	x0	
+VAR	baseline_introduces_1	1	x1	
+VAR	baseline_introduces_1	2	x2	
+ATOM	baseline_introduces_1	0	edge	0	2	introduces			
+HEAD	baseline_introduces_1	edge	0	1	discloses
+TEMPLATE	baseline_face_0	discloses	0	proposed
+VAR	baseline_face_0	0	x0	
+VAR	baseline_face_0	1	x1	
+VAR	baseline_face_0	2	x2	
+ATOM	baseline_face_0	0	edge	2	0	face			
+HEAD	baseline_face_0	edge	0	1	discloses
+TEMPLATE	baseline_face_1	discloses	0	proposed
+VAR	baseline_face_1	0	x0	
+VAR	baseline_face_1	1	x1	
+VAR	baseline_face_1	2	x2	
+ATOM	baseline_face_1	0	edge	0	2	face			
+HEAD	baseline_face_1	edge	0	1	discloses
