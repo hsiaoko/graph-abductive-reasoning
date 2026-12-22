@@ -251,7 +251,13 @@ def main():
             emit("")
             continue
         passed = res["F"] >= args.threshold
-        verdicts.append((n, res["F"], passed))
+        res_ex = anova(table, exclude=("no_guidance",)) if "no_guidance" in table else None
+        f_ex = res_ex["F"] if res_ex is not None else None
+        # 结论以**排除负对照后**的比值为准：负对照恒为 0、组内方差恰好为 0，
+        # 会机械地压低 MS_w 抬高 F，含它的数字更好看但与坡度无关。
+        # 两者都过线才算通过；只含负对照过线的情况必须判为不通过。
+        passed_both = passed and (f_ex is None or f_ex >= args.threshold)
+        verdicts.append((n, res["F"], f_ex, passed_both))
         emit(f"**V_b (MS_b) = {res['ms_b']:.6f}　V_w (MS_w) = {res['ms_w']:.6f}"
              f"　→ V_b/V_w = {res['F']:.2f}**　"
              f"（df = {res['df_b']}/{res['df_w']}，k = {res['k']}）　"
@@ -261,17 +267,15 @@ def main():
         # 会把 MS_w 机械地压低、从而抬高 F。把它算进来让 G1 更容易通过，
         # 而这个「更容易」与策略空间有没有坡度无关。
         # 因此同时报排除它之后的 F：两个数都过线才算稳。
-        if "no_guidance" in table:
-            res_ex = anova(table, exclude=("no_guidance",))
-            if res_ex is not None:
-                emit(f"敏感性分析——**排除恒为 0 的负对照 `no_guidance`** 后："
-                     f"V_b/V_w = {res_ex['F']:.2f}"
-                     f"（df = {res_ex['df_b']}/{res_ex['df_w']}）　"
-                     f"{'✅ 仍通过' if res_ex['F'] >= args.threshold else '❌ 不再通过'}")
-                emit("")
-                emit("负对照的组内方差恰好为 0，会机械地压低 MS_w、抬高 F。"
-                     "两个数都过线才说明坡度不是靠负对照撑起来的。")
-                emit("")
+        if res_ex is not None:
+            emit(f"敏感性分析——**排除恒为 0 的负对照 `no_guidance`** 后："
+                 f"V_b/V_w = {res_ex['F']:.2f}"
+                 f"（df = {res_ex['df_b']}/{res_ex['df_w']}）　"
+                 f"{'✅ 仍通过' if res_ex['F'] >= args.threshold else '❌ 不再通过'}")
+            emit("")
+            emit("负对照的组内方差恰好为 0，会机械地压低 MS_w、抬高 F。"
+                 "两个数都过线才说明坡度不是靠负对照撑起来的。")
+            emit("")
         emit("| 变体 | mean cov（各 seed） | 均值 | run 间标准差 |")
         emit("|---|---|---|---|")
         for v in sorted(table):
@@ -409,11 +413,18 @@ def main():
 
     emit("## 结论")
     emit("")
-    for n, f, passed in verdicts:
-        emit(f"- n = {n}：V_b/V_w = **{f:.2f}**　"
-             f"{'✅ 通过' if passed else '❌ 未通过'}（门槛 {args.threshold}）")
+    emit("| 子集 n | V_b/V_w（含负对照） | V_b/V_w（**排除负对照**） | 判定 |")
+    emit("|---|---|---|---|")
+    for n, f, f_ex, passed in verdicts:
+        ex = f"{f_ex:.2f}" if f_ex is not None else "—"
+        emit(f"| {n} | {f:.2f} | **{ex}** | "
+             f"{'✅ 通过' if passed else '❌ 未通过'} |")
     emit("")
-    passing = [n for n, f, p in verdicts if p]
+    emit(f"判据以**排除负对照**那一列为准（门槛 {args.threshold}）。含负对照的比值")
+    emit("更好看，但它的高来自 `no_guidance` 恒为 0 使组内方差恰好为 0，")
+    emit("这会机械地压低 MS_w，与策略空间有没有坡度无关。")
+    emit("")
+    passing = [n for n, f, fx, p in verdicts if p]
     if passing:
         emit(f"G1 在子集大小 n ≥ {min(passing)} 时通过。")
         emit("")
