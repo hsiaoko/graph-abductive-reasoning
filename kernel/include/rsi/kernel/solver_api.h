@@ -294,6 +294,21 @@ struct GuidanceResponse {
   std::string error;
 };
 
+// LLM_reason 的传输层。
+//
+// 单独抽出接口的三个理由：
+//   1. A′ 方案里真正的实现在 Python 侧，经进程边界调用，C++ 只依赖这个形状
+//   2. 测试可以注入确定性假实现，否则每次跑测试都要打网络
+//   3. 为空时 KernelRuntime 走论文的 canonical fallback
+//      （§5.2：「If the preferred choices are exhausted, or LLM guidance is
+//      disabled or has exhausted its allowance, the generator uses the
+//      canonical order」），因此 LLM 不可用系统仍能跑
+class GuidanceChannel {
+ public:
+  virtual ~GuidanceChannel() = default;
+  virtual GuidanceResponse Send(const GuidanceRequest& request) = 0;
+};
+
 // ---------------------------------------------------------------------------
 // SolverApi：Solver 调 Kernel
 // ---------------------------------------------------------------------------
