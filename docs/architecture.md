@@ -2091,6 +2091,79 @@ gen5 把 `total_wall` 压到 ~15μs，harness 的 per-case `gate_c_pass` 用纯�
 
 ---
 
+### 15.19 第 6 代攻 recall 天花板：多跳链组装方向对、机制语法对，但贪心延伸语义无效被拒（2026-12-23）
+
+§15.18 末尾留下「gen5 追平旋钮最优但**未超出**，超出需要多跳链组装」。第 6 代
+就试这个方向。诊断器对 gen5 跑出来（attempts=2、refutations=1：首次 issue 声明
+`template_depth_can_cover_golden_path` 为前提被探针证伪——单跳模板每 motif 最多
+派生 2 三元组、盖不住 116/300 的 3 跳 golden——驳回后第 2 次改为多跳组装），
+issue 是 `multi-hop-chain-assembly-for-3hop-golden-paths`，non_no_op_argument 用
+「链跳数」作区分键（chain.steps 恒为 1 vs golden 有 116 个 3 跳案），扎实。
+
+LLM_author 一次编译通过（Gate A/0 全过、无重试），产出 284 行（gen5 是 206 行）。
+实现是真多跳、不是幻觉：`BindChainExtension` 把上一跳 head 的 `var_dst` 绑成
+下一跳 head 的 `var_src`（path 组合 edge1.dst→edge2.src），下一跳的
+`derived_premises` 引用上一跳证书（provenance 正确链接），hop 循环上限
+`kMaxChainHops=3`，每跳前有预算守卫（`remaining < kMinGroundCostGraphOp=953.4`
+则停），并保留了 gen5 的首证后 break。
+
+#### 实测（额度 1500、seed 3、同 gen5 口径）：reject
+
+| 指标 | gen5 | gen6 | 变化 |
+|---|---|---|---|
+| path_f1 | 0.4706 | **0.4147** | −0.0559 |
+| path_precision | 0.5000 | **0.4069** | 腰斩 |
+| path_recall | 0.4510 | 0.4510 | **纹丝不动** |
+| mean cost | 202.1 | 221.3 | +19.2 |
+| chains（链数） | 1.0 | 1.0 | 不变 |
+
+判定 `reject(aggregate_not_better)`，配对 **0 胜 / 41 负 / 10 平**，机制后置条件
+`template_depth_can_cover_golden_path` 与 `multiple_chains_per_target` **双双未确认**
+（实测仍 False）。多跳**确实触发了**（19/51 案产出 3 跳链、追加了证书与派生
+三元组），但 recall 不升、precision 腰斩、cost 上升。
+
+#### 两根因，同源
+
+逐案核对 19 个多跳案：`slots_matched` gen5=41 → gen6=41（**没盖住任何新 golden
+槽**），precision 0.500 → 0.250。
+
+1. **过度延伸**：19 个多跳案里 **13 个其实是 2 跳 golden**（slots_total=3）。
+   贪心 hop 循环只要预算够就硬伸到 3 跳，第 3 跳的派生三元组必然不在 2 跳
+   golden 路径上 → 每案多 2 个非 golden 三元组 → precision 腰斩。机制缺一个
+   「该停在第几跳」的判据，而 golden 深度对 Solver 不可见（R3），不能直接用它停。
+2. **中间实体选错**：即便 6 个真 3 跳 golden 案，`BindChainExtension` 绑定后
+   贪心取再 Ground 的**第一个** `kLocallyChecked` application，而不是 golden 的
+   中间实体 → 第 2/3 跳盖住的不是 golden 路径 → recall 不动。
+
+两根因同源：**贪心链接，既无停止判据、也不对中间候选做搜索**。诊断假设
+「把 head 当前提再 Ground 就能盖住 3 跳 golden」，但找到**对的** 3 跳路径需要
+在中间实体上搜索（beam）、并按覆盖/预算决定停在哪一跳——贪心首扩展两者都没有。
+**recall 天花板（0.838）比诊断假设的更难**：不是「单跳够不到 3 跳」，而是
+「够到 3 跳要搜对中间实体」。
+
+#### 这一次失败的价值
+
+RSI 循环按设计正确工作：诊断指对了方向、作者实现了语法正确的机制（能编译、
+能触发、provenance 链接对），而**评测 + 机制后置条件核对**抓住了它语义无效，
+判 reject——没有因为「代码编译过 + 诊断听起来对」就接受。这正是 §15.14 机制
+后置条件核对要防的 (c) 类假因果（机制没按预期生效、分数却因别的原因变了）。
+
+也暴露了诊断器的一处粒度误设：它把 `multiple_chains_per_target → True` 列为
+后置条件，但多跳组装产出的是**更长的单链**（chain.steps 增多），不是更多链
+（chains 仍为 1）——这条后置条件的对象选错了。不影响本轮判定（aggregate 先
+命中 reject），但下一代诊断若再提多跳，后置条件应盯着「链长分布 / 3 跳案的
+slots_matched」而非「链数」。
+
+#### gen7 若仍攻 recall
+
+多跳组装要真正生效需要：(a) 一个**不偷看 golden 的停止判据**（按已覆盖槽数 /
+剩余预算 / 新证书是否引入 golden 外实体来决定停在哪跳）；(b) 对中间实体做
+**beam 搜索**而非贪心首扩展，才有机会命中 golden 中间节点；(c) 或承认需要
+模板侧 `var_types` 约束（当前 `template_var_types_unconstrained`，中间实体无
+类型引导）。现役仍是 **gen5**（gen6 被拒，不入现役）。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2111,9 +2184,12 @@ G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改
 Solver 的绝对下限以免误判（§15.18）；**LLM_author 已落地，第 0 代 Solver 由 LLM 写出并通过 Gate A/0/B 与 K2**
 （§15.11）；**诊断器与代际比较已落地，第 1 代由第 0 代的测量结果产生，
 代际链闭合**（§15.12）；**前提探针已落地，LLM 诊断臂从 no-op 变成与规则臂行为等价**
-（§15.13）；已跑到第 5 代——第 1/2 代 no-op（前提被证伪）、第 3 代失败、
+（§15.13）；已跑到第 6 代——第 1/2 代 no-op（前提被证伪）、第 3 代失败、
 第 4 代 Pareto 改进 −23.4%、**第 5 代经新增的 `spends_after_goal_achieved`
-探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）。现役是 **gen5**。
+探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）、**第 6 代攻 recall
+天花板试多跳链组装：方向对、机制语法对、能触发，但贪心延伸既无停止判据也不搜
+中间实体，precision 腰斩而 recall 不动，被拒**（§15.19）。现役是 **gen5**
+（gen6 被拒不入现役）。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，

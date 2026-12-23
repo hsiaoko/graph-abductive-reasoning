@@ -1,0 +1,111 @@
+{
+ "verdict": "reject",
+ "reason": "aggregate_not_better",
+ "is_no_op": false,
+ "parent_aggregate": {
+  "path_f1": 0.47058823529411764,
+  "entity_coverage": 0.6421570980392157,
+  "cost": 202.07843137254903,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.41465907843137256,
+  "entity_coverage": 0.6421570980392157,
+  "cost": 221.2941176470588,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": -0.055929,
+  "entity_coverage": 0.0,
+  "cost": 19.216
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 41,
+  "ties": 10,
+  "win_cases": [],
+  "loss_cases": [
+   "2",
+   "20",
+   "21",
+   "24",
+   "32",
+   "53",
+   "67",
+   "92",
+   "94",
+   "124",
+   "170",
+   "201",
+   "208",
+   "258",
+   "259",
+   "266",
+   "269",
+   "287",
+   "302",
+   "303"
+  ]
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {
+  "fitness_cost": 41,
+  "fitness_path_f1": 19,
+  "path_f1": 19,
+  "path_precision": 19,
+  "reserve_certificate": 19,
+  "reserve_predicate_eval": 19,
+  "spent_certificate": 19,
+  "spent_graph_op": 41,
+  "spent_predicate_eval": 41
+ },
+ "text_fields_differing": {
+  "answer_text_len": 51
+ },
+ "substantive_fields_compared": 38,
+ "mechanism": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "template_depth_can_cover_golden_path",
+    "kind": "boolean",
+    "expected": true,
+    "actual": false,
+    "value": {
+     "template_derived_triple_counts": {
+      "2": 16
+     },
+     "max_derived_triples": 2,
+     "golden_hop_distribution": {
+      "2": 184,
+      "3": 116
+     },
+     "cases_exceeding_depth": {
+      "3": 116
+     },
+     "recall_structural_ceiling": 0.838
+    },
+    "ok": false,
+    "note": ""
+   },
+   {
+    "id": "multiple_chains_per_target",
+    "kind": "boolean",
+    "expected": true,
+    "actual": false,
+    "value": {
+     "cases_with_gt1_chain": 0,
+     "scorable": 51,
+     "chains_total": 51,
+     "chains_mean": 1.0,
+     "chains_max": 1
+    },
+    "ok": false,
+    "note": ""
+   }
+  ],
+  "issue_id": "multi-hop-chain-assembly-for-3hop-golden-paths"
+ }
+}

@@ -1,0 +1,189 @@
+{
+ "generation": 6,
+ "arm": "gen6",
+ "parent": "gen5",
+ "budget_note": "**在 1500 额度下评测**，与 gen4/gen5 同口径。",
+ "diagnoser": "LLM 诊断器 + 前提探针（22 条）",
+ "diagnosis_id": "multi-hop-chain-assembly-for-3hop-golden-paths",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 2,
+ "diagnosis_refutations": 1,
+ "diagnosis_refutation_detail": [
+  {
+   "attempt": 1,
+   "issue_id": "(首次尝试)",
+   "refuted": [
+    "template_depth_can_cover_golden_path"
+   ],
+   "unknown": [],
+   "note": "首次 issue 声明 template_depth_can_cover_golden_path 为前提，但探针证伪（单跳模板每 motif 最多派生 2 三元组，盖不住 116/300 的 3 跳 golden），被驳回；第 2 次改为多跳组装、不再依赖该前提为真，通过核对。"
+  }
+ ],
+ "diagnosis_declared_premises": [
+  "all_templates_share_head",
+  "template_var_types_unconstrained",
+  "single_goal_condition",
+  "no_guidance_fallback",
+  "k2_all_pass",
+  "gate_c_all_pass",
+  "masked_fact_is_golden_hop"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "all_templates_share_head",
+   "template_var_types_unconstrained",
+   "single_goal_condition",
+   "no_guidance_fallback",
+   "k2_all_pass",
+   "gate_c_all_pass",
+   "masked_fact_is_golden_hop"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "template_depth_can_cover_golden_path",
+   "expected_holds": true,
+   "why": "多跳链组装把上一个 motif 的结论当作下一个 motif 的前提，使单条链可覆盖的跳数不再受单个 motif 派生三元组数（2）限制，从而 3 跳 golden 路径可被覆盖。"
+  },
+  {
+   "id": "multiple_chains_per_target",
+   "expected_holds": true,
+   "why": "多跳组装会在同一目标下产生不同跳数/不同 motif 组合的链，chains_mean 从 1.0 上升，chains_max 从 1 上升。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是「链的跳数」：当前源码中 chain.steps 恒为 1（单跳），而 golden 路径跳数分布为 2 跳 184 案、3 跳 116 案（golden_hop_distribution），两者在 116 个 3 跳案上取不同值。改动后 chain.steps.size() 会在这些案上从 1 变为 2 或 3，可观测量为 chains 的链长分布与 mean_path_recall；这不是排序/过滤类改动，不依赖任何恒定键。",
+ "cache_key": "gen6-80aff0edaaa52977",
+ "declared_version": "gen6-v1",
+ "content_hash": "80aff0edaaa52977",
+ "source_lines": 284,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.414659,
+  "cov": 0.642157,
+  "prec": 0.406863,
+  "rec": 0.45098,
+  "cost": 221.294,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 0,
+  "spent_graph_op": 10649.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "parent_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 202.078,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 0,
+  "spent_graph_op": 9919.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "verdict": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "is_no_op": false,
+  "delta": {
+   "path_f1": -0.055929,
+   "entity_coverage": 0.0,
+   "cost": 19.216
+  }
+ },
+ "paired_wlt": [
+  0,
+  41,
+  10
+ ],
+ "substantive_fields_differing": {
+  "fitness_cost": 41,
+  "fitness_path_f1": 19,
+  "path_f1": 19,
+  "path_precision": 19,
+  "reserve_certificate": 19,
+  "reserve_predicate_eval": 19,
+  "spent_certificate": 19,
+  "spent_graph_op": 41,
+  "spent_predicate_eval": 41
+ },
+ "mechanism_check": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "template_depth_can_cover_golden_path",
+    "kind": "boolean",
+    "expected": true,
+    "actual": false,
+    "value": {
+     "template_derived_triple_counts": {
+      "2": 16
+     },
+     "max_derived_triples": 2,
+     "golden_hop_distribution": {
+      "2": 184,
+      "3": 116
+     },
+     "cases_exceeding_depth": {
+      "3": 116
+     },
+     "recall_structural_ceiling": 0.838
+    },
+    "ok": false,
+    "note": ""
+   },
+   {
+    "id": "multiple_chains_per_target",
+    "kind": "boolean",
+    "expected": true,
+    "actual": false,
+    "value": {
+     "cases_with_gt1_chain": 0,
+     "scorable": 51,
+     "chains_total": 51,
+     "chains_mean": 1.0,
+     "chains_max": 1
+    },
+    "ok": false,
+    "note": ""
+   }
+  ],
+  "issue_id": "multi-hop-chain-assembly-for-3hop-golden-paths"
+ },
+ "multi_hop_firing": {
+  "cases_with_3hop_chain": 19,
+  "cases_with_1hop_chain": 32,
+  "of_3hop_cases_golden_depth": {
+   "3hop_golden(slots_total=4)": 6,
+   "2hop_golden(slots_total=3)": 13
+  },
+  "slots_matched_on_3hop_cases": "gen5=41 → gen6=41（多跳没盖住任何新 golden 槽）",
+  "precision_on_3hop_cases": "gen5=0.500 → gen6=0.250（腰斩）",
+  "note": "多跳确实触发了（19/51 案产出 3 跳链、追加了证书与派生三元组），但 recall 不变、precision 腰斩、cost 上升。"
+ },
+ "analysis": {
+  "verdict_summary": "reject(aggregate_not_better)：Δpath_f1 −0.0559、Δcost +19.2、配对 0 胜/41 负/10 平；机制后置条件 template_depth_can_cover_golden_path 与 multiple_chains_per_target **双双未确认**（实测仍 False）。这是一次干净、信息量大的拒绝——代码编译过、Gate A/0 过、多跳机制真触发了，但语义无效。",
+  "root_cause_1_over_extension": "**过度延伸**：19 个多跳案里 13 个其实是 2 跳 golden（slots_total=3）。贪心 hop 循环只要预算够（remaining ≥ kMinGroundCostGraphOp=953.4）就硬伸到 kMaxChainHops=3，第 3 跳的派生三元组必然不在 2 跳 golden 路径上 → 每案多出 2 个非 golden 三元组 → precision 从 0.5 腰斩到 0.25。机制缺一个「该停在第几跳」的判据，而 golden 深度对 Solver 不可见（R3），不能直接用它停。",
+  "root_cause_2_wrong_intermediate": "**中间实体选错**：即便 6 个真 3 跳 golden 案，BindChainExtension 把上一跳 head.dst 绑成下一跳 head.src 后，贪心取再 Ground 的**第一个** kLocallyChecked application，而不是 golden 的中间实体。结果第 2/3 跳盖住的不是 golden 路径 → slots_matched 一个没多（41→41）、recall 纹丝不动（0.4510）。",
+  "common_root": "两根因同源：**贪心链接，既无停止判据、也不对中间候选做搜索**。诊断假设「把 head 当前提再 Ground 就能盖住 3 跳 golden」，但找到**对的** 3 跳路径需要在中间实体上搜索（beam），并按覆盖/预算决定停在哪一跳——贪心首扩展两者都没有。recall 天花板（0.838）比诊断假设的更难：不是「单跳够不到 3 跳」，而是「够到 3 跳要搜对中间实体」。",
+  "rsi_loop_worked": "RSI 循环按设计正确工作：诊断指对了方向（recall 需多跳）、作者实现了语法正确的机制（能编译、能触发、derived_premises 正确链接上一跳证书）、而**评测 + 机制后置条件核对**抓住了它语义无效（precision 腰斩、recall 不升、两条后置条件未确认），判 reject。没有因为「代码编译过 + 诊断听起来对」就接受——这正是机制后置条件核对（§15.14）要防的 (c) 类假因果。",
+  "next_direction": "gen7 若仍攻 recall，多跳组装需要：(a) 一个不偷看 golden 的**停止判据**（如按已覆盖槽数/剩余预算/证书是否新增 golden 外实体来决定停在哪跳）；(b) 对中间实体做 **beam 搜索**而非贪心首扩展，才有机会命中 golden 中间节点；(c) 或承认 recall 天花板需要模板侧 var_types 约束（当前 template_var_types_unconstrained，中间实体无类型引导）。另：诊断把 multiple_chains_per_target→True 列为后置条件是**误设**——多跳组装产出的是更长的单链（chain.steps 增多），不是更多链（chains 仍为 1），这条后置条件的粒度选错了对象。"
+ }
+}

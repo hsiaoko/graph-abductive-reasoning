@@ -1,0 +1,24 @@
+{
+ "gen": 6,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen6/solver.cc",
+ "so_path": "/tmp/gen6/solver.so",
+ "content_hash": "80aff0edaaa52977",
+ "declared_version": "gen6-v1",
+ "diagnosis": "**诊断：** 上一代对每个 anchor 只做单跳组装（`chain.steps` 只 push 一个 certificate，且认证出一条后立即 `break` 跳出模板循环），骨架里完全没有「把本跳 head 三元组作为下一跳前提再 Ground」的循环，因此 3 跳 golden 路径结构性无法覆盖，slot 0 命中率恒为 0。\n**反证核对：** 诊断的前提成立——`anchor_certified` 提前 break 与 `seen_head_keys` 去重都只作用于单跳，`chains_max=1` 与 `chain.steps` 长度 1 完全吻合，不存在「多跳已做但被去重刷掉」的可能。\n**改动：** 在单跳认证成功后，追加一个最多 3 跳的扩展循环：把当前 head 三元组的 dst 作为下一跳 head 的 src 绑定（`BindChainExtension`），对同一 anchor 重新构造 motif 并 `Ground`，把新证书追加进同一 `chain.steps`，最后统一 `Assemble`；其余（模板选择、预算切分、head 绑定、去重、claim 合成）不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen6/solver.so /tmp/gen6/solver.cc",
+ "diagnosis_path": "/tmp/diag_gen6.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 42217,
+ "cache_key": "gen6-80aff0edaaa52977"
+}
