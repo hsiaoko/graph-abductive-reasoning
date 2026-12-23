@@ -841,6 +841,74 @@ V_b 大只是因为它在测「谁吐得多」。修法是让 beam 满时**跳�
 「比对各变体的实际动作序列」——两份实现连动作序列的定义都不一致。
 v0 原有的 32 条断言原样通过，即「骨架抽取没改变行为」的验证。
 
+### 15.7 G3 通过，以及建选择循环时发现的两个问题（2026-12-23）
+
+**G3 通过**：负对照 `g0_t0_b0_d0`（禁用全部提议通道）走完
+Gate A → Gate B → 评测 → 配对比较，被判定为 **reject**，
+原因是 `aggregate_not_better`（val mean coverage 0.0000 vs 现役 0.6322），
+**不是闸门失败**。报告 `eval/g3/report.md`。
+
+这一区分是 G3 有效的前提：Gate C 当前未实现，若让「Gate C 缺失」直接淘汰
+一切候选，负对照当然也被淘汰，但那条路径没有检验选择规则的任何东西——
+与 `Expect(x || true)` 同类。因此 `run_select.py` 把拒绝原因单独记录，
+G3 只在原因为 fitness 类时判通过，闸门类一律判**未测**。
+
+**负对照赢的 9 案必须解释，否则 G3 的余量会被高估。** 逐案核对：
+这 9 案双方的 (entity_coverage, path_f1) 都是 (0, 0)，但现役把预算烧到上限
+（每案 cost = 274）仍颗粒无收，负对照只花 cost = 1，
+字典序第三键判它胜。这是 fitness 的**正确**行为，但它意味着
+**负对照并非处处最差**：在现役耗尽预算却零产出的案上「什么都不做」严格占优。
+所以 G3 的通过余量取决于现役有多强；现役更弱或预算更紧时，
+负对照可能胜多于负而被接受，那时 G3 会正确地宣布选择流程失效。
+顺带暴露：默认现役 `all` 在 9/58 案上烧光预算零产出（15.5% 的浪费）。
+
+#### 问题一：接受规则漏了聚合，选择循环能在聚合指标上下坡
+
+§8.1 第 4 步原文是「**聚合 fitness**，与现役做配对检验 + 负对照」——
+两者都要。第一版只做了逐案配对符号检验，于是实测出现：
+候选 `g1_t1_b1_d1` 的 mean coverage **0.4626**、现役 **0.6322**
+（聚合掉 0.17），却因 W/L/T = 9/6/43 被**接受**。
+
+根因是符号检验对**幅度**无知：赢的 9 案每案只赢一个 cost 单位
+（双方都零产出，它更便宜），输的 6 案每案输掉大半 coverage，
+计数上却是 9 > 6。修法是聚合与配对**双判据**——
+聚合严格更优 **且** 配对不反对（`losses > wins` 则拒，
+原因记为 `paired_test_against`，与 `aggregate_not_better` 区分开，
+因为两者处置不同：前者要查离群案，后者是方向本身不行）。
+`tools/test_run_select.py` 里有精确复现该 bug 的回归用例。
+
+#### 问题二：Gate C 在当前记账下**算不出来**（阻塞项）
+
+§8.2 要 `|Σ分量 − 总 wall| / 总 wall ≤ 5%`，这要求 `kWall` 与墙钟同单位。
+实测：`kWall` 全项目只被记账一次（`policy_solver.cc` 里固定 `1.0`）、
+且进的是**预留**预算，于是 `spent_wall` 恒为 0、`reserve_wall` 的单位是
+「次数」；300 案的 `reserve_wall = 300`，而实测墙钟是 6.4 毫秒。
+
+改成按毫秒记账会撞上 Ledger 的 ε 下界：ε = 1.0 会把 0.02 ms 抬成 1.0，
+等于退回按次计数。**因此修它要动 ε 的语义**（按分量区分 ε，或让 kWall
+豁免 ε——墙钟本身严格递增，终止性不依赖 ε），而 ε 是 params 里的
+frozen 实例参数，属 Kernel 版本升级，须走 §11.1 的人工审计路径。
+
+**在 Gate C 落地前暴露的风险**：`ActionCost` 刻意排除 `kWall`
+（混单位不可解释），于是一个 Solver 可以烧掉任意墙钟时间而 fitness 的
+cost 键纹丝不动。这正是 §8.2 引的 GARAgent 教训所说的
+「把成本挪进不计费桶」的结构性 reward hacking。
+`run_select.py` 默认**拒绝**在缺 Gate C 时运行，必须显式
+`--allow-missing-gate-c`，且报告里每条候选的 Gate C 列都标「⚠ 未实现」、
+所有接受都记为临时结论。
+
+#### 跨语言一致性
+
+选择在 Python 侧（LLM 调用在那边），fitness 的定义在 C++ 侧
+（`CompareFitness`）。两份比较逻辑必然漂移，而漂移的后果是
+「Python 认为候选更好、Kernel 认为更差」，archive 谱系与 Kernel 的
+fitness 定义脱节，且没有任何一处会报错。因此 `test_run_select.py`
+编译一个 C++ 探针、拿 12 组输入逐对核对 Python 的 `compare_key`，
+做法与 `tools/verify_answer_metrics.py` 对 GraphRAG 原件的核对同构。
+探针**必须链上 k1.cc**（`CompareFitness` 只在头里声明）；
+漏链的表现是 undefined reference，会被误判成「环境缺编译器」→ SKIP，
+于是一处真实的跨语言不一致永远查不出来。
+
 ---
 
 ## 16. 文档状态
@@ -856,8 +924,8 @@ v0 原有的 32 条断言原样通过，即「骨架抽取没改变行为」的�
 
 代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（22 项检查 / 623 条断言，全绿）。
-G1 已通过（§15.6），G2 与 G3 待做。
+契约 pin 为 `scripts/check_kernel_contract.sh`（23 项检查 / 655 条断言，全绿）。
+G1 已通过（§15.6）、G3 已通过（§15.7）；G2 进行中；Gate C 未实现，是阻塞项。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、Ground/Check 的成本归因细化、

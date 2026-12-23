@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,24 @@ struct Options {
   // 因此截断长度会写进文件头，且 answer_text_len 单独给一列——
   // 长度是真值，文本只是诊断用的前缀。
   std::size_t truncate_answer = 0;
+
+  // 任意 Policy，形如 "beam_cap=4,dedup_by_head=1,max_templates=3"。
+  // 非空时忽略 --solver 的注册名，直接构造一个 PolicySolver。
+  //
+  // 选择循环必须在**整个策略空间**里搜，不能只在 7 个手写变体名里挑：
+  // 只挑注册名的话，「随机变异」退化成「在 7 个里抽签」，
+  // 那测的是我手写的这几个点好不好，不是搜索空间有没有坡度。
+  std::string policy_spec;
+
+  // 只跑这个文件里列出的 case_id（每行一个）。
+  //
+  // 选择循环要求 val 与 test **不相交**，且 test 全程只评一次、
+  // 对 proposer 不可见（architecture.md §8.1 第 6 条、§8.3 的 S3）。
+  // 把池子显式落成文件而不是靠 --sample 的 seed 隐式划分，
+  // 是为了让「这一轮到底评了哪些案」可审计：seed 划分一旦改了抽样代码
+  // 就会漂移，而两个池子悄悄重叠会让 test 分数变成 val 分数，
+  // 那正是 AIDE² 把选择分数藏起来要防的事。
+  std::string case_ids_file;
 };
 
 void Usage(const char* argv0) {
@@ -88,6 +107,8 @@ void Usage(const char* argv0) {
                "      [--limit-graph-op X] [--limit-predicate-eval X]\n"
                "      [--limit-certificate X] [--limit-model-call X]\n"
                "      [--truncate-answer N]\n"
+               "      [--policy beam_cap=4,dedup_by_head=1,max_templates=3]\n"
+               "      [--case-ids-file PATH]\n"
                "      Solver 变体名见 rsi::solver::VariantNames()\n",
                argv0);
 }
@@ -149,6 +170,12 @@ bool ParseArgs(int argc, char** argv, Options* o) {
       if ((v = need(&i)) == nullptr) return false;
       o->truncate_answer =
           static_cast<std::size_t>(std::strtoull(v, nullptr, 10));
+    } else if (a == "--policy") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->policy_spec = v;
+    } else if (a == "--case-ids-file") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->case_ids_file = v;
     } else if (a == "--use-quality") {
       o->use_quality = true;
     } else if (a == "--warm") {
@@ -170,11 +197,66 @@ bool ParseArgs(int argc, char** argv, Options* o) {
 // 名字解析失败必须在**这里**失败，不能退回某个默认变体：
 // 猜错名字会让「跑了 beam1」静默变成「跑了 all」，
 // 而两者分数不同，报告里看不出任何区别。
+// 解析 "k=v,k=v" 形式的 Policy 说明。
+//
+// 未知键必须报错而不是忽略：忽略会让「beam_cap=4」被误写成「beamcap=4」时
+// 静默变成默认值 0（= 不限），于是你以为在测窄 beam、实际在测全吐，
+// 而分数看起来完全正常。
+bool ParsePolicySpec(const std::string& spec, rsi::solver::Policy* out,
+                     std::string* error) {
+  *out = rsi::solver::Policy{};
+  std::size_t begin = 0;
+  while (begin <= spec.size()) {
+    const std::size_t comma = spec.find(',', begin);
+    const std::string item =
+        spec.substr(begin, comma == std::string::npos ? std::string::npos
+                                                      : comma - begin);
+    begin = (comma == std::string::npos) ? spec.size() + 1 : comma + 1;
+    if (item.empty()) continue;
+    const std::size_t eq = item.find('=');
+    if (eq == std::string::npos) {
+      *error = "policy 项缺 '='：" + item;
+      return false;
+    }
+    const std::string key = item.substr(0, eq);
+    const std::string val = item.substr(eq + 1);
+    const auto as_num = [&]() -> double {
+      return std::strtod(val.c_str(), nullptr);
+    };
+    if (key == "use_guidance") {
+      out->use_guidance = as_num() != 0.0;
+    } else if (key == "max_templates") {
+      out->max_templates = static_cast<std::size_t>(as_num());
+    } else if (key == "beam_cap") {
+      out->beam_cap = static_cast<std::size_t>(as_num());
+    } else if (key == "dedup_by_head") {
+      out->dedup_by_head = as_num() != 0.0;
+    } else {
+      *error = "未知的 policy 键：" + key +
+               "（可用：use_guidance / max_templates / beam_cap / dedup_by_head）";
+      return false;
+    }
+  }
+  return true;
+}
+
+// 变体的规范名。选择循环用它当 archive 的个体标识与去重键，
+// 因此必须与 Policy 一一对应：两个不同 Policy 得到同一个名字，
+// archive 里就会出现「同名不同行为」的个体，谱系随之失真。
+std::string CanonicalPolicyName(const rsi::solver::Policy& p) {
+  return "g" + std::to_string(p.use_guidance ? 1 : 0) + "_t" +
+         std::to_string(p.max_templates) + "_b" + std::to_string(p.beam_cap) +
+         "_d" + std::to_string(p.dedup_by_head ? 1 : 0);
+}
+
 class VariantFactory final : public k::SolverFactory {
  public:
   std::unique_ptr<k::SolverBase> Create(const std::string& solver_path,
                                         std::string* error) override {
     (void)solver_path;
+    if (!spec_.empty()) {
+      return std::make_unique<rsi::solver::PolicySolver>(name_, policy_);
+    }
     auto solver = rsi::solver::CreateVariant(name_);
     if (solver == nullptr && error != nullptr) {
       *error = "未知的 Solver 变体名：" + name_;
@@ -182,9 +264,15 @@ class VariantFactory final : public k::SolverFactory {
     return solver;
   }
   explicit VariantFactory(std::string name) : name_(std::move(name)) {}
+  VariantFactory(std::string name, rsi::solver::Policy policy)
+      : name_(std::move(name)),
+        policy_(policy),
+        spec_("non-empty") {}
 
  private:
   std::string name_;
+  rsi::solver::Policy policy_{};
+  std::string spec_;
 };
 
 // 取路径最后一段，用来给图版本起一个默认名字。
@@ -398,7 +486,21 @@ int main(int argc, char** argv) {
 
   const k::DefaultHarness::SharedGraph graphs(&ir);
   k::DefaultHarness harness(&graphs, channel.get());
+  // --policy 优先于 --solver：两者都在回答「跑哪个 Solver」，
+  // 同时给时静默选一个会让日志里的变体名与实际行为不符。
   VariantFactory factory(opt.solver);
+  std::string canonical = opt.solver;
+  if (!opt.policy_spec.empty()) {
+    rsi::solver::Policy parsed;
+    if (!ParsePolicySpec(opt.policy_spec, &parsed, &error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return 2;
+    }
+    canonical = CanonicalPolicyName(parsed);
+    factory = VariantFactory(canonical, parsed);
+    std::fprintf(stderr, "策略：%s → %s\n", opt.policy_spec.c_str(),
+                 canonical.c_str());
+  }
 
   k::ObjectiveSpec objective = k::DefaultObjective();
   objective.use_quality = opt.use_quality;
@@ -407,6 +509,43 @@ int main(int argc, char** argv) {
   if (case_ids.empty()) {
     std::fprintf(stderr, "没有可跑的案例：%s\n", error.c_str());
     return 1;
+  }
+
+  if (!opt.case_ids_file.empty()) {
+    std::ifstream pool(opt.case_ids_file);
+    if (!pool) {
+      std::fprintf(stderr, "无法打开 --case-ids-file %s\n",
+                   opt.case_ids_file.c_str());
+      return 1;
+    }
+    std::set<std::string> wanted;
+    std::string line;
+    while (std::getline(pool, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (!line.empty()) wanted.insert(line);
+    }
+    // 保 IR 原序，不按池子文件的顺序：IR 顺序是全量跑与子集跑共用的口径，
+    // 换序会让两次实验的逐案对齐错位。
+    std::vector<std::string> kept;
+    kept.reserve(case_ids.size());
+    for (const std::string& id : case_ids) {
+      if (wanted.count(id) != 0) kept.push_back(id);
+    }
+    // 池子里有而 IR 里没有的 id 必须报出来。静默丢弃会让「test 池 100 案」
+    // 实际只评了 60 案，而分母写的是 100。
+    if (kept.size() != wanted.size()) {
+      std::fprintf(stderr,
+                   "⚠ --case-ids-file 有 %lu 个 id，IR 里只匹配到 %lu 个\n",
+                   static_cast<unsigned long>(wanted.size()),
+                   static_cast<unsigned long>(kept.size()));
+    }
+    case_ids.swap(kept);
+    std::fprintf(stderr, "案例池：%s（%lu 案）\n", opt.case_ids_file.c_str(),
+                 static_cast<unsigned long>(case_ids.size()));
+    if (case_ids.empty()) {
+      std::fprintf(stderr, "案例池与 IR 无交集，没有可跑的案\n");
+      return 1;
+    }
   }
 
   // --sample 与 --limit/--offset 互斥。三者都在挑「跑哪些案」，
@@ -440,10 +579,13 @@ int main(int argc, char** argv) {
     return 1;
   }
   out << "# tools/run_cases.cc 的输出。逐案一行，字段名见下方表头行。\n"
-      << "# solver=" << opt.solver << "  seed=" << opt.seed
+      << "# solver=" << canonical << "  seed=" << opt.seed
       << "  sample=" << (opt.sample == 0 ? "all" : std::to_string(opt.sample))
       << "  budget_scale=" << opt.budget_scale
-      << "  cold=" << (opt.cold ? 1 : 0) << "\n"
+      << "  cold=" << (opt.cold ? 1 : 0)
+      << "  case_ids_file=" << (opt.case_ids_file.empty() ? "all"
+                                                          : opt.case_ids_file)
+      << "\n"
       << "# 预算额度 graph_op/pred_eval/cert/model_call = "
       << k::DefaultBudget(opt.budget_scale)
              .limit[static_cast<std::size_t>(k::CostComponent::kGraphOp)]

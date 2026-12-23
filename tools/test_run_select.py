@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""选择循环（tools/run_select.py）的纯函数测试。
+
+重点是三类「错了也不报错」的地方：
+
+1. **接受规则**。平局不算改进——否则一个与现役逐案完全相同的候选会被判为
+   「改进」，而它什么都没做。选择循环若接受它，archive 里就会出现
+   一堆等价个体，谱系看着在动、实际原地踏步。
+
+2. **G3 的空洞通过防护**。负对照被**闸门**挡掉时不算 G3 通过。
+   Gate C 当前未实现，若让它淘汰一切，负对照当然也被淘汰，
+   但那条路径没有检验选择规则的任何东西——与 Expect(x || true) 同类。
+
+3. **跨语言一致性**。选择在 Python 侧做（LLM 调用在那边），
+   fitness 的定义在 C++ 侧（CompareFitness）。两份比较逻辑必然漂移，
+   而漂移的后果是「Python 认为候选更好、Kernel 认为更差」，
+   archive 里的谱系与 Kernel 的 fitness 定义脱节，且没有任何一处会报错。
+   因此这里拿 C++ 的实际输出逐对核对，做法与 tools/verify_answer_metrics.py
+   对 GraphRAG 原件的核对同构。
+
+退出码：0 通过、2 跳过（编译不可用）、其他失败。
+"""
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+g_checks = 0
+g_failures = 0
+
+
+def expect(ok, what):
+    global g_checks, g_failures
+    g_checks += 1
+    if ok:
+        print(f"  ok    {what}")
+    else:
+        print(f"  FAIL  {what}")
+        g_failures += 1
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location(
+        "run_select", os.path.join(ROOT, "tools", "run_select.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --- C++ 侧的 CompareFitness 探针 -----------------------------------------
+PROBE = r'''
+#include <cstdio>
+#include "rsi/kernel/harness_api.h"
+int main() {
+  double a[3], b[3];
+  while (std::scanf("%lf %lf %lf %lf %lf %lf", &a[0], &a[1], &a[2],
+                    &b[0], &b[1], &b[2]) == 6) {
+    rsi::kernel::FitnessKey x{a[0], a[1], a[2]};
+    rsi::kernel::FitnessKey y{b[0], b[1], b[2]};
+    const int c = rsi::kernel::CompareFitness(x, y);
+    std::printf("%d\n", (c < 0) ? -1 : (c > 0 ? 1 : 0));
+  }
+  return 0;
+}
+'''
+
+# 覆盖三个键各自的优先级、以及「高位相等时低位才起作用」。
+# 包含浮点相等与不等的边界，因为 CompareFitness 用精确相等而非 epsilon
+# （epsilon 会破坏传递性，见 k1.h）。
+PAIRS = [
+    # (cov_a, f1_a, cost_a, cov_b, f1_b, cost_b)
+    (1.0, 0.0, 999.0, 0.0, 1.0, 0.0),      # 高位压倒一切：cov 1 胜，无视 cost
+    (0.0, 1.0, 0.0, 1.0, 0.0, 999.0),      # 反向
+    (0.5, 0.8, 100.0, 0.5, 0.2, 1.0),      # cov 相等 → 比 f1
+    (0.5, 0.2, 1.0, 0.5, 0.8, 100.0),
+    (0.5, 0.5, 10.0, 0.5, 0.5, 20.0),      # cov 与 f1 都相等 → 比 cost（升序）
+    (0.5, 0.5, 20.0, 0.5, 0.5, 10.0),
+    (0.5, 0.5, 10.0, 0.5, 0.5, 10.0),      # 全等 → 平局
+    (0.0, 0.0, 1.0, 0.0, 0.0, 274.0),      # G3 里真实出现的那一类
+    (0.0, 0.0, 274.0, 0.0, 0.0, 1.0),
+    (0.3786, 0.1380, 38.2, 0.3786, 0.1380, 38.2),   # 真实基线数字，全等
+    (1.0 / 3.0, 2.0 / 3.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1e-9),  # 极小 cost 差
+    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+]
+
+
+def build_probe(cxx):
+    """编译 C++ 探针。失败返回 None（测试跳过该项，不算失败）。"""
+    tmp = tempfile.mkdtemp(prefix="rsi_fitness_probe_")
+    src = os.path.join(tmp, "probe.cc")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(PROBE)
+    out = os.path.join(tmp, "probe")
+    # 必须链上 k1.cc：CompareFitness 只在 harness_api.h 里**声明**，
+    # 定义在 kernel/src/k1.cc。漏链的表现是 undefined reference，
+    # 而本函数会把它当成「编译不可用」→ SKIP，于是一处真实的跨语言
+    # 不一致就永远查不出来（SKIP 不等于通过）。k1.cc 又依赖
+    # graph/predicate/certificate，一并链上。
+    ksrc = os.path.join(ROOT, "kernel", "src")
+    deps = [os.path.join(ksrc, f) for f in
+            ("k1.cc", "graph.cc", "predicate.cc", "certificate.cc")]
+    cmd = [cxx, "-std=c++20", "-I", os.path.join(ROOT, "kernel", "include"),
+           "-o", out, src] + deps
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        # 把真实错误打到 stderr，否则「SKIP」会掩盖一个可修的链接问题。
+        print("        探针编译失败（不是环境缺编译器，就该修）：",
+              file=sys.stderr)
+        print("        " + proc.stderr.strip().replace("\n", "\n        ")[:900],
+              file=sys.stderr)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, None
+    return out, tmp
+
+
+def main():
+    print("SelectLoop")
+    rs = load_module()
+
+    # --- 1. 规范名与 Policy 的双向映射 -----------------------------------
+    names = [rs.policy_name(c) for c in rs.enumerate_space()]
+    expect(len(names) == len(set(names)),
+           f"策略空间的 {len(names)} 个规范名互不碰撞")
+    expect(len(names) == rs.space_size(),
+           "枚举出的格点数等于 space_size()（没有漏也没有重）")
+    for n in ("g1_t0_b0_d0", "g1_t16_b12_d1", "g0_t3_b4_d0"):
+        p = rs.parse_name(n)
+        expect(p is not None and rs.policy_name(p) == n,
+               f"{n} 的名字↔Policy 往返闭合")
+    for bad in ("garbage", "g1_t0_b0", "", "g1_t0_b0_d0_x", "gx_t0_b0_d0"):
+        expect(rs.parse_name(bad) is None,
+               f"非法名 {bad!r} 返回 None 而不是猜一个")
+
+    # --- 2. compare_key 的字典序 -----------------------------------------
+    ck = rs.compare_key
+    expect(ck((1.0, 0.0, 999.0), (0.0, 1.0, 0.0)) < 0,
+           "coverage 高位压倒 f1 与 cost")
+    expect(ck((0.5, 0.8, 100.0), (0.5, 0.2, 1.0)) < 0,
+           "coverage 相等时 f1 高者胜（即使 cost 大得多）")
+    expect(ck((0.5, 0.5, 10.0), (0.5, 0.5, 20.0)) < 0,
+           "前两键相等时 cost 低者胜")
+    expect(ck((0.5, 0.5, 10.0), (0.5, 0.5, 10.0)) == 0, "全等判平局")
+    expect(ck((0.0, 0.0, 1.0), (0.0, 0.0, 274.0)) < 0,
+           "双方零产出时便宜者胜（G3 里负对照赢 9 案的那条路径）")
+
+    # --- 3. 接受规则：平局不算改进 ---------------------------------------
+    same = {"c1": (0.5, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    w, l, t, dcov, n = rs.paired_verdict(same, dict(same))
+    expect((w, l, t) == (0, 0, 2), "逐案全等 → W/L/T = 0/0/2")
+    # 注意不要写成 `w > l is False`：Python 会解析成 (w > l) and (l is False)，
+    # 而 l 是 int 0、`0 is False` 恒为假，于是整条断言恒假——一个永远红的测试
+    # 与一个永远绿的测试一样没有信息量。
+    expect(not (w > l),
+           "全等的候选**不**满足 wins > losses（不会被当成改进）")
+    expect(dcov == 0.0 and n == 2, "配对均值差为 0，共同案数为 2")
+
+    better = {"c1": (0.9, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    w, l, t, _, _ = rs.paired_verdict(better, same)
+    expect((w, l, t) == (1, 0, 1) and w > l,
+           "一案更优一案持平 → 判为改进")
+    worse = {"c1": (0.1, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    w, l, t, _, _ = rs.paired_verdict(worse, same)
+    expect((w, l, t) == (0, 1, 1) and not (w > l),
+           "一案更差一案持平 → 判为不改进")
+
+    # 只在共同案例上配对。案例集不同就不该比——
+    # 拿 A 案的分数与 B 案的分数比会产出无法归因的假改进。
+    w, l, t, _, n = rs.paired_verdict({"c1": (1.0, 1.0, 1.0)},
+                                      {"c9": (0.0, 0.0, 9.0)})
+    expect((w, l, t, n) == (0, 0, 0, 0),
+           "无共同案例时配对数为 0，不产出任何胜负")
+    expect(not (w > l), "无共同案例 → 不判为改进")
+
+    # --- 3b. 接受规则必须同时看聚合与配对 --------------------------------
+    #
+    # 回归用例，来自实测：候选 g1_t1_b1_d1 的 mean coverage 是 0.4626、
+    # 现役 0.6322（聚合掉 0.17），但逐案配对 W/L/T = 9/6/43 ——
+    # 43 案双方都零产出而候选更便宜，靠字典序第三键赢下 9 案。
+    # 只用配对判据就会接受它，于是选择循环在聚合指标上下坡。
+    inc = {f"c{i}": (0.9, 0.5, 200.0) for i in range(6)}
+    inc.update({f"z{i}": (0.0, 0.0, 274.0) for i in range(43)})
+    cand = {f"c{i}": (0.0, 0.0, 1.0) for i in range(6)}      # 这 6 案大幅变差
+    cand.update({f"z{i}": (0.0, 0.0, 1.0) for i in range(43)})  # 这 43 案只赢 cost
+    better, reason, w, l, t, ncommon, _ = rs.decide(cand, inc)
+    expect(w > l, f"构造出的候选逐案配对确实胜多于负（W/L/T={w}/{l}/{t}）")
+    expect(not better, "**但聚合更差时必须拒绝**（只用配对判据会接受它）")
+    expect(reason == "aggregate_not_better",
+           f"拒绝原因是 aggregate_not_better 而不是别的（实得 {reason}）")
+
+    # 反向：聚合更优且配对不反对 → 接受
+    good = {k: (v[0] + 0.05, v[1], v[2]) for k, v in inc.items()}
+    better, reason, w, l, t, _, _ = rs.decide(good, inc)
+    expect(better and reason == "fitness_better",
+           "聚合更优且逐案全胜 → 接受")
+
+    # 聚合更优但配对多数反对（离群案抬起均值）→ 拒绝，且原因要能区分
+    outlier = dict(inc)
+    keys = sorted(inc)
+    outlier[keys[0]] = (9.0, 9.0, 0.0)          # 一个离谱的离群案
+    for k in keys[1:20]:
+        outlier[k] = (inc[k][0] - 0.01, inc[k][1], inc[k][2])  # 其余略差
+    better, reason, w, l, t, _, _ = rs.decide(outlier, inc)
+    expect(reason in ("aggregate_not_better", "paired_test_against"),
+           f"离群案抬起均值的情形被拒（原因 {reason}）")
+    expect(not better, "离群案不能被当成改进")
+
+    # 空 fit：无可评分案时不得判任何一方更好
+    better, reason, _, _, _, ncommon, _ = rs.decide({}, inc)
+    expect(not better and ncommon == 0,
+           "候选无可评分案 → 拒绝（不能把「跑不出东西」当成改进）")
+
+    # --- 4. Gate C 状态必须显式为未实现 ----------------------------------
+    expect(rs.GATE_C_STATUS == "not_implemented",
+           "GATE_C_STATUS 是 not_implemented（修好它之前不许改成别的）")
+
+    # --- 5. 跨语言核对：compare_key vs C++ CompareFitness ----------------
+    cxx = os.environ.get("CXX", "g++-14")
+    if shutil.which(cxx) is None:
+        print(f"  SKIP  找不到 {cxx}，跳过跨语言核对")
+        return 2
+    probe, tmp = build_probe(cxx)
+    if probe is None:
+        print("  SKIP  C++ 探针编译失败，跳过跨语言核对")
+        return 2
+    try:
+        stdin = "".join(f"{a} {b} {c} {d} {e} {f}\n"
+                        for a, b, c, d, e, f in PAIRS)
+        proc = subprocess.run([probe], input=stdin, capture_output=True,
+                              text=True, timeout=60)
+        cpp = [int(x) for x in proc.stdout.split()]
+        expect(len(cpp) == len(PAIRS),
+               f"C++ 探针对 {len(PAIRS)} 组输入都给了结果（实得 {len(cpp)}）")
+        mismatches = []
+        for pair, c_sign in zip(PAIRS, cpp):
+            py = ck((pair[0], pair[1], pair[2]), (pair[3], pair[4], pair[5]))
+            py_sign = -1 if py < 0 else (1 if py > 0 else 0)
+            if py_sign != c_sign:
+                mismatches.append((pair, py_sign, c_sign))
+        expect(not mismatches,
+               f"Python compare_key 与 C++ CompareFitness 在 {len(PAIRS)} 组上逐对一致")
+        for pair, py_sign, c_sign in mismatches[:5]:
+            print(f"        {pair}: python={py_sign} cpp={c_sign}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print()
+    print("全部通过" if g_failures == 0 else "存在失败", end="")
+    print(f"（{g_checks} 项断言，失败 {g_failures} 项）")
+    return 0 if g_failures == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
