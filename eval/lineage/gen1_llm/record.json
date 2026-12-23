@@ -1,0 +1,48 @@
+{
+ "generation": 1,
+ "arm": "gen1_llm",
+ "diagnoser": "LLM 诊断器",
+ "diagnosis_id": "anchor-first-grounding-budget-burn",
+ "diagnosis_source": "llm:deepseek-chat",
+ "cache_key": "gen1-266e9044683a6116",
+ "declared_version": "gen1-v1",
+ "content_hash": "266e9044683a6116",
+ "source_lines": 162,
+ "parent": "gen0",
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.187394,
+  "cov": 0.580066,
+  "prec": 0.141799,
+  "rec": 0.480392,
+  "cost": 270.941,
+  "chains": 752,
+  "zero_chain_cases": 10,
+  "budget_exhausted": 37
+ },
+ "verdict": {
+  "verdict": "reject",
+  "reason": "no_op_change",
+  "is_no_op": true,
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": 0.0
+  }
+ },
+ "paired": 51,
+ "paired_wlt": [
+  0,
+  0,
+  51
+ ],
+ "substantive_fields_differing": {},
+ "text_fields_differing": {}
+}

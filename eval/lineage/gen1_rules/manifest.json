@@ -1,0 +1,24 @@
+{
+ "gen": 1,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen1_rules/solver.cc",
+ "so_path": "/tmp/gen1_rules/solver.so",
+ "content_hash": "c52a34b5cc88914f",
+ "declared_version": "gen1-v1",
+ "diagnosis": "诊断：上一代对每个通过 Certify 的 grounding 都单独成链，且所有模板共享同一个 head（其 src/dst 由 `observation.facts` 唯一确定），因此同一 anchor 下几十条链的 head 三元组完全相同、只有前件不同；参考路径只含一条前件，多出来的链全部进入 precision 的分母（案例 67/426 各 32 条链、precision 0.03）。修法：按 head 三元组去重，同一结论只保留第一条通过 Assemble 的链（不设 beam、不改其他任何逻辑）。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen1_rules/solver.so /tmp/gen1_rules/solver.cc",
+ "diagnosis_path": "eval/lineage/gen0/diagnosis_offline.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 40010,
+ "cache_key": "gen1-c52a34b5cc88914f"
+}

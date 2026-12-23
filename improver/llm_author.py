@@ -331,7 +331,23 @@ PROMPT_GEN0 = """
 """
 
 PROMPT_GENN = """
-这是**第 {gen} 代**。上一代的源码、表现统计与失败样本如下。
+这是**第 {gen} 代**。
+
+<diagnosis>
+{diagnosis}
+</diagnosis>
+
+**上一段的诊断是本代唯一要解决的问题。** 它是诊断器读上一代的表现统计、
+失败轨迹与账本产出的，一次只给一条——因为同时改多处会让归因失效：
+分数变了也说不清是哪一处带来的。
+
+如果你认为这条诊断的前提不成立（例如它假设的某个失败路径在数据上不可能发生），
+**不要照它改**，而是在输出里先说明你核对到的反证，再给出你认为对的那一处改动。
+盲目执行一条错误的诊断，比不执行更糟：它会产出一个看似有改动、
+实则行为不变的版本，而评测结果会显示「没有变化」，
+于是这一代的预算白花，且谱系里多一条无法解释的记录。
+
+上一代的源码、表现统计与失败样本如下。
 
 <parent_source>
 {parent_src}
@@ -359,12 +375,31 @@ PROMPT_GENN = """
 """
 
 
+def format_diagnosis(payload):
+    """把诊断器的输出压成 prompt 里的 <diagnosis> 段。
+
+    只放 issue 与它引用的证据，不重复整份统计包：统计已经在
+    parent_stats 里给过一遍，重复会挤占注意力且增加自相矛盾的机会。
+    """
+    if not payload:
+        return "(无诊断)"
+    issue = payload.get("issue") if isinstance(payload, dict) else None
+    if not isinstance(issue, dict):
+        return str(payload)[:4000]
+    keys = ("id", "symptom", "hypothesized_cause", "proposed_change",
+            "expected_effect", "must_not_change", "evidence")
+    import json as _json
+    return _json.dumps({k: issue[k] for k in keys if k in issue},
+                       ensure_ascii=False, indent=1)
+
+
 def build_prompt(gen, contract_text, api_text, parent_src, parent_stats,
-                 failures):
+                 failures, diagnosis="(无诊断)"):
     head = PROMPT_HEADER.format(contract=contract_text, api=api_text)
     if gen <= 0:
         return head + PROMPT_GEN0
-    return head + PROMPT_GENN.format(gen=gen, parent_src=parent_src or "(无)",
+    return head + PROMPT_GENN.format(gen=gen, diagnosis=diagnosis,
+                                     parent_src=parent_src or "(无)",
                                      parent_stats=parent_stats or "(无)",
                                      failures=failures or "(无)")
 
@@ -497,6 +532,9 @@ def main():
     ap.add_argument("--parent-stats", default="")
     ap.add_argument("--failures", default="",
                     help="上一代的失败样本（文本或文件路径）")
+    ap.add_argument("--diagnosis", default="",
+                    help="诊断器产出的 JSON（improver/diagnose.py 的 --out）。"
+                         "第 n 代（n≥1）应当由它驱动，否则代际链是断的")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
     ap.add_argument("--temperature", type=float, default=0.7)
@@ -550,6 +588,20 @@ def main():
             print("没有 DEEPSEEK_API_KEY 或 DASHSCOPE_API_KEY；"
                   "用 --offline 打通链路，或先设置 key", file=sys.stderr)
             return 2
+        diagnosis_text = "(无诊断)"
+        if args.diagnosis:
+            if not os.path.exists(args.diagnosis):
+                print(f"找不到诊断文件 {args.diagnosis}", file=sys.stderr)
+                return 2
+            with open(args.diagnosis, encoding="utf-8") as f:
+                diagnosis_text = format_diagnosis(json.load(f))
+            manifest["diagnosis_path"] = args.diagnosis
+        elif args.gen > 0:
+            # 第 n 代没有诊断就等于代际链断了：这一代的改动无从归因，
+            # 谱系里会出现一条「不知道为什么这么改」的记录。
+            print("⚠ 第 {g} 代没有 --diagnosis，代际链断开："
+                  "这一代的改动无法归因到任何测量结果".format(g=args.gen),
+                  file=sys.stderr)
         try:
             api_text, api_sizes = api_digest()
         except FileNotFoundError as exc:
@@ -557,7 +609,7 @@ def main():
             return 2
         manifest["api_digest_chars"] = sum(api_sizes.values())
         prompt = build_prompt(args.gen, contract_text, api_text, parent_src,
-                              parent_stats, failures)
+                              parent_stats, failures, diagnosis_text)
         manifest["model"] = args.model
         manifest["prompt_chars"] = len(prompt)
         print(f"调用 {args.model} @ {args.base_url}（prompt {len(prompt)} 字符）...",

@@ -1,0 +1,99 @@
+{
+ "cases_total": 100,
+ "cases_scorable": 51,
+ "cases_failed": 0,
+ "cases_excluded": 49,
+ "k2_pass": 51,
+ "k2_violations": [],
+ "gate_c_pass": 51,
+ "budget_exhausted": 37,
+ "mean_entity_coverage": 0.580066,
+ "mean_path_f1": 0.187394,
+ "mean_path_precision": 0.141799,
+ "mean_path_recall": 0.480392,
+ "mean_certified_target_coverage": 0.803922,
+ "mean_fitness_cost": 270.941,
+ "matches_reference_path": 0,
+ "chains_total": 752,
+ "chains_mean": 14.75,
+ "chains_max": 84,
+ "cases_with_zero_chains": 10,
+ "chain_count_histogram": {
+  "0": 10,
+  "1": 3,
+  "2": 4,
+  "3": 2,
+  "4": 1,
+  "5": 5,
+  "6": 1,
+  "7": 2,
+  "8": 2,
+  "11": 3,
+  "13": 1,
+  "15": 2,
+  "17": 1,
+  "20": 1,
+  "26": 1,
+  "29": 1,
+  "31": 1,
+  "32": 3,
+  "36": 2,
+  "41": 1,
+  "44": 1,
+  "52": 1,
+  "82": 1,
+  "84": 1
+ },
+ "slot_pattern_histogram": {
+  "000": 9,
+  "0000": 1,
+  "0011": 1,
+  "011": 23,
+  "0111": 13,
+  "111": 4
+ },
+ "per_slot_hit_rate": {
+  "0": {
+   "hit": 4,
+   "total": 51,
+   "rate": 0.0784
+  },
+  "1": {
+   "hit": 40,
+   "total": 51,
+   "rate": 0.7843
+  },
+  "2": {
+   "hit": 41,
+   "total": 51,
+   "rate": 0.8039
+  },
+  "3": {
+   "hit": 14,
+   "total": 15,
+   "rate": 0.9333
+  }
+ },
+ "spent": {
+  "graph_op": 10609.0,
+  "model_call": 51.0,
+  "predicate_eval": 1050.0,
+  "certificate": 752.0,
+  "invalidation": 0.0
+ },
+ "reserve_spent": {
+  "predicate_eval": 580.0,
+  "certificate": 776.0,
+  "wall_ms": 2.356
+ },
+ "wall_ms_total": 343.02,
+ "phase_wall_ms": {
+  "ground": 336.74,
+  "certify": 1.63,
+  "assemble": 0.83,
+  "finalize": 1.55,
+  "solver_side": 1.98
+ },
+ "answer_text_chars": 36781,
+ "answer_text_truncated_cases": 38
+}

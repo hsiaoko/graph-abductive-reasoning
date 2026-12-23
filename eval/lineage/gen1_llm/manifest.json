@@ -1,0 +1,24 @@
+{
+ "gen": 1,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen1_llm/solver.cc",
+ "so_path": "/tmp/gen1_llm/solver.so",
+ "content_hash": "266e9044683a6116",
+ "declared_version": "gen1-v1",
+ "diagnosis": "诊断：`Run()` 以 anchor 为外层循环，且对每个 (anchor, rule) 无条件调用 `api.Ground`；当 `BindHeadFromFacts` 未能从 `observation.facts` 给 head 的 src/dst 都绑定时，motif 只能靠 `root_var→anchor` 兜底，Ground 必然空转却照样扣 graph_op，270 的 graph_op 预算在少数 anchor 上被烧尽（37/51 budget_exhausted、10 例 chains=0）。\n修法：改为 rule 外层、anchor 内层，并在 Ground 前加纯本地前置过滤——仅当 head 的 var_src 与 var_dst 都已绑定才 Ground；其余 Certify/Assemble/claim 合成逻辑原样保留。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen1_llm/solver.so /tmp/gen1_llm/solver.cc",
+ "diagnosis_path": "eval/lineage/gen0/diagnosis.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 40919,
+ "cache_key": "gen1-266e9044683a6116"
+}

@@ -1,0 +1,34 @@
+{
+ "verdict": "reject",
+ "reason": "no_op_change",
+ "is_no_op": true,
+ "parent_aggregate": {
+  "path_f1": 0.18739370588235293,
+  "entity_coverage": 0.5800655098039216,
+  "cost": 270.94117647058823,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.18739370588235293,
+  "entity_coverage": 0.5800655098039216,
+  "cost": 270.94117647058823,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": 0.0,
+  "entity_coverage": 0.0,
+  "cost": 0.0
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 0,
+  "ties": 51,
+  "win_cases": [],
+  "loss_cases": []
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {},
+ "text_fields_differing": {},
+ "substantive_fields_compared": 38
+}

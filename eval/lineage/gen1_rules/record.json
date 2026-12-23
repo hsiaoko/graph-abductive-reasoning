@@ -1,0 +1,66 @@
+{
+ "generation": 1,
+ "arm": "gen1_rules",
+ "diagnoser": "规则诊断器",
+ "diagnosis_id": "over-generation",
+ "diagnosis_source": "rules",
+ "cache_key": "gen1-c52a34b5cc88914f",
+ "declared_version": "gen1-v1",
+ "content_hash": "c52a34b5cc88914f",
+ "source_lines": 185,
+ "parent": "gen0",
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.37451,
+  "cov": 0.514706,
+  "prec": 0.401961,
+  "rec": 0.356209,
+  "cost": 219.078,
+  "chains": 41,
+  "zero_chain_cases": 10,
+  "budget_exhausted": 37
+ },
+ "verdict": {
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "is_no_op": false,
+  "delta": {
+   "path_f1": 0.187116,
+   "entity_coverage": -0.065359,
+   "cost": -51.863
+  }
+ },
+ "paired": 51,
+ "paired_wlt": [
+  36,
+  2,
+  13
+ ],
+ "substantive_fields_differing": {
+  "chains": 38,
+  "claims": 38,
+  "entity_coverage": 12,
+  "fitness_cost": 38,
+  "fitness_entity_coverage": 12,
+  "fitness_path_f1": 38,
+  "path_f1": 38,
+  "path_precision": 38,
+  "path_recall": 17,
+  "reserve_certificate": 38,
+  "reserve_predicate_eval": 38,
+  "slot_matched": 12,
+  "slots_matched": 12,
+  "spent_certificate": 38,
+  "spent_predicate_eval": 38
+ },
+ "text_fields_differing": {
+  "answer_text_len": 38
+ }
+}
