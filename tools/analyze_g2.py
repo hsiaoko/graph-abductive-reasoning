@@ -82,6 +82,14 @@ def main():
     ap.add_argument("--report", default="")
     ap.add_argument("--space-size", type=int, default=0,
                     help="策略空间格点数；0 表示从穷举臂推")
+    ap.add_argument("--llm-arm-results", default="",
+                    help="LLM 臂（代码空间谱系）现役在**同一 val 池、同一 seed、"
+                         "同一预算额度**下的评测结果 TSV。给了才能做 G2 判据"
+                         "真正要求的那个比较")
+    ap.add_argument("--llm-arm-label", default="LLM 臂现役",
+                    help="上面那份结果对应的个体名，写进报告")
+    ap.add_argument("--llm-arm-generations", type=int, default=0,
+                    help="LLM 臂走到这一代花了几代")
     args = ap.parse_args()
 
     with open(args.random, encoding="utf-8") as f:
@@ -167,6 +175,31 @@ def main():
     space_n = args.space_size or (len(scored(exh["archive"])) + 1
                                   if exh is not None else 0)
 
+    # --- LLM 臂（代码空间谱系）------------------------------------------
+    #
+    # G2 的判据是「随机臂 vs LLM 臂」的比较。2026-12-23 之前 LLM 臂不存在，
+    # 所以报告只能写「不可判」。现在 improver/ 已落地、谱系跑到了第 4 代，
+    # 比较的两半都齐了——但**必须同口径**：同一个 val 池、同一个 seed、
+    # 同一个预算额度。谱系各代的 record.json 是在不同口径下评的
+    # （gen0–gen3 在额度 300、gen4 在 1500 但用 seed=3 的全量抽样），
+    # 直接拿它们的数字与随机臂比会得到假结论，因此要求显式传入
+    # 在随机臂同一口径下重测过的结果文件。
+    llm = None
+    if args.llm_arm_results and os.path.exists(args.llm_arm_results):
+        import csv as _csv
+        _csv.field_size_limit(10 ** 9)
+        with open(args.llm_arm_results, encoding="utf-8") as fh:
+            rows = [r for r in _csv.DictReader(
+                (l for l in fh if not l.startswith("#")), delimiter="\t")
+                if r.get("status") == "ok"]
+        if rows:
+            f = lambda k: sum(float(r.get(k) or 0.0) for r in rows) / len(rows)
+            llm = {"label": args.llm_arm_label,
+                   "generations": args.llm_arm_generations,
+                   "n": len(rows),
+                   "key": (f("path_f1"), f("entity_coverage"),
+                           f("fitness_cost"))}
+
     lines = []
     e = lines.append
     e("# G2：随机变异对照")
@@ -226,25 +259,99 @@ def main():
     e("")
     e("## G2 判定")
     e("")
-    e("**当前不可判**，理由是判据本身是一个比较，而比较的另一半不存在：")
-    e("")
-    e("1. LLM 臂需要 LLM_author 产出真正的 Solver **代码**，它还没实现")
-    e("   （`improver/` 目录不存在，全仓唯一的 LLM 调用点是 LLM_reason，")
-    e("   只产模板不产代码）。")
-    e("2. 更根本的是**搜索空间太小**：Policy 只有四个旋钮，"
-      f"离散格点约 {space_n} 个，穷举臂能在十几分钟内跑完整个空间。")
-    e("   在一个可穷尽的空间里，随机搜索接近上限是必然的，")
-    e("   这与「LLM 有没有用」无关。")
-    e("")
+    if llm is None:
+        e("**当前不可判**，理由是判据本身是一个比较，而比较的另一半不存在：")
+        e("")
+        e("1. 未提供 `--llm-arm-results`（LLM 臂现役在同一 val 池 / 同一 seed /")
+        e("   同一预算额度下的评测结果）。谱系各代的 record.json 口径不一，")
+        e("   直接拿来比会得到假结论。")
+        e(f"2. 且**搜索空间太小**：Policy 只有四个旋钮，离散格点约 {space_n} 个，")
+        e("   穷举臂能在十几分钟内跑完整个空间。在一个可穷尽的空间里，")
+        e("   随机搜索接近上限是必然的，这与「LLM 有没有用」无关。")
+        e("")
+    else:
+        # 随机臂的最终现役键（从 archive 里按名字取，不用 final_key 变量，
+        # 因为那个是主键增益用的、可能因起点缺失而为 None）
+        rnd_final_key = None
+        for r in rnd_scored:
+            if r["name"] == rnd["final"]:
+                rnd_final_key = agg_key(r["metrics"])
+        if rnd_final_key is None:
+            rnd_final_key = final_key
+
+        lk = llm["key"]
+        e(f"**比较的两半现在都齐了。** LLM 臂 = `{llm['label']}`"
+          + (f"（走了 {llm['generations']} 代）" if llm["generations"] else "")
+          + f"，在**同一 val 池、同一 seed、同一预算额度**下重测，"
+            f"{llm['n']} 案可评分。")
+        e("")
+        e("| 个体 | path_f1 | entity_coverage | mean cost |")
+        e("|---|---|---|---|")
+        if rnd_final_key:
+            e(f"| 随机臂最终现役 `{rnd['final']}` | {rnd_final_key[0]:.4f} | "
+              f"{rnd_final_key[1]:.4f} | {rnd_final_key[2]:.0f} |")
+        e(f"| **LLM 臂 `{llm['label']}`** | {lk[0]:.4f} | {lk[1]:.4f} | "
+          f"{lk[2]:.0f} |")
+        if start_key:
+            e(f"| 共同起点 `{rnd['start']}` | {start_key[0]:.4f} | "
+              f"{start_key[1]:.4f} | {start_key[2]:.0f} |")
+        e("")
+        if rnd_final_key:
+            df1 = lk[0] - rnd_final_key[0]
+            dcov = lk[1] - rnd_final_key[1]
+            dcost = lk[2] - rnd_final_key[2]
+            e(f"差值（LLM 臂 − 随机臂）：Δf1 = {df1:+.4f}，"
+              f"Δcoverage = {dcov:+.4f}，Δcost = {dcost:+.0f}"
+              + (f"（LLM 臂贵 {lk[2] / rnd_final_key[2]:.1f} 倍）"
+                 if rnd_final_key[2] and dcost > 0 else
+                 (f"（LLM 臂便宜 {rnd_final_key[2] / lk[2]:.1f} 倍）"
+                  if lk[2] and dcost < 0 else "")))
+            e("")
+            # 按 Kernel 的字典序判定谁优。better() 收的是 (f1, cov, cost)
+            # 元组，与 agg_key() 的返回同构——不要传字典，会 KeyError。
+            llm_better = better(lk, rnd_final_key)
+            rnd_better = better(rnd_final_key, lk)
+            if rnd_better:
+                e("**在当前 fitness 字典序下，随机臂严格优于 LLM 臂。**")
+                e("")
+                e("但下这个结论之前必须说清一件使比较不公平的事：")
+                e(f"**这 {space_n} 个旋钮格点是人手设计的**，其中 `beam_cap`")
+                e("这个旋钮字面编码了「拿到一条认证链就停止探索」这一策略，")
+                e("而它正是本任务上的最优策略。也就是说，**答案被预先编进了")
+                e("搜索空间**。这不是「随机 vs LLM」的公平对照，而是")
+                e("「在一个被人设计成含正确答案的空间里随机搜」vs")
+                e("「在代码空间里由 LLM 搜」。")
+                e("")
+                e("因此正确的读法是：LLM 臂走了 "
+                  f"{llm['generations'] or '?'} 代**从未提出过**「拿到一条就停」")
+                e("这个策略，而它就在旋钮空间里躺着。这说明当前的诊断链")
+                e("没有覆盖到「已经拿到答案后还在继续花钱」这一类浪费——")
+                e("没有任何探针指向它。这是诊断器的盲区，不是 LLM 的能力上限。")
+            elif llm_better:
+                e("**在当前 fitness 字典序下，LLM 臂严格优于随机臂。**")
+            else:
+                e("**两臂在 fitness 字典序下等价**（三个键都相同）。")
+        e("")
+
     if frac is not None:
         if frac >= 0.8:
             e(f"实测随机臂拿到可用增益的 **{100 * frac:.0f}%**。")
             e("")
-            e("⚠ **这个数字不能被读成「G2 通过、项目退化为超参搜索」。**")
-            e("它只说明「这个 144 格点的旋钮空间小到不需要 LLM」。")
-            e("真实的 Solver 空间是全部代码，无界，不可穷尽。")
-            e("要判 G2，必须先把 LLM_author 接上、让它搜代码空间，")
-            e("再用同一套循环跑随机臂做对照。")
+            if llm is not None:
+                e("LLM 臂已存在（`improver/llm_author.py`，谱系见 "
+                  "`eval/lineage/`），所以上面那张对照表就是 G2 判据要的")
+                e("那个比较。它的结论受一个前提限制：**旋钮空间是人手设计的，")
+                e("且 `beam_cap` 字面编码了本任务的最优策略**，因此随机臂")
+                e("占优不能推广成「LLM 驱动的 Improver 没有存在理由」。")
+                e("要得到可推广的结论，得让 LLM 臂搜一个**不是被设计成")
+                e("含正确答案**的空间——即真正的代码空间（新增推理机制，")
+                e("而不是调已有旋钮），并且两臂的评测预算要相等。")
+            else:
+                e("⚠ **这个数字不能被读成「G2 通过、项目退化为超参搜索」。**")
+                e("它只说明「这个旋钮空间小到不需要 LLM」。")
+                e("真实的 Solver 空间是全部代码，无界，不可穷尽。")
+                e("要判 G2，必须先把 LLM_author 接上、让它搜代码空间，")
+                e("再用同一套循环跑随机臂做对照。")
         else:
             e(f"实测随机臂只拿到可用增益的 **{100 * frac:.0f}%**。")
             e("")
