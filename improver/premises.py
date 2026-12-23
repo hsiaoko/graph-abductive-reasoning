@@ -344,6 +344,48 @@ def dataset_probes(cases_path, guidance_path):
         holds=None,
         source="评测结果的 guidance_fallbacks 列"))
 
+    # --- P10：模板前件深度能否覆盖 golden 路径的跳数 ---------------------
+    #
+    # 一条单 motif 链派生的三元组 = head + 全部**正**前件。
+    # golden 路径有 h 个三元组（= GP_REL 记录数）。
+    # 若 1 + 正前件数 < h，则该案 recall 的**结构上限**就是 (1+正前件数)/h，
+    # 无论怎么调预算、排序、去重都突破不了——那需要多跳链组装
+    # （contract.md §7 列的可演化面之一：「链的组装方式（单跳 / 多跳）」）。
+    depths = collections.Counter()
+    for t in templates:
+        pos = sum(1 for a in t["atoms"] if a.get("negated") == "0")
+        depths[1 + pos] += 1     # head + 正前件
+    max_depth = max(depths) if depths else 0
+    hops = collections.Counter()
+    for cid in case_ids:
+        rels = rec["GP_REL"].get(cid, [])
+        if rels:
+            hops[len(rels)] += 1
+    # 逐案的 recall 结构上限，按案数加权
+    covered = sum(n * min(max_depth, h) for h, n in hops.items())
+    total = sum(n * h for h, n in hops.items())
+    ceiling = covered / total if total else None
+    insufficient = {str(h): n for h, n in sorted(hops.items()) if h > max_depth}
+    probes.append(Probe(
+        "template_depth_can_cover_golden_path",
+        "单个 motif 派生的三元组数 ≥ golden 路径的跳数（对所有案）",
+        {"template_derived_triple_counts": dict(sorted(depths.items())),
+         "max_derived_triples": max_depth,
+         "golden_hop_distribution": {str(k): v for k, v in sorted(hops.items())},
+         "cases_exceeding_depth": insufficient,
+         "recall_structural_ceiling": round(ceiling, 4) if ceiling else None},
+        holds=(not insufficient and max_depth > 0),
+        if_true="单 motif 链在结构上足以覆盖全部 golden 跳，"
+                "recall 上不去应从策略或预算找原因。",
+        if_false="**有案例的 golden 跳数超过单 motif 能派生的三元组数**，"
+                 "这些案的 recall 有结构性上限，调预算/排序/去重都突破不了。"
+                 "唯一的出路是**多跳链组装**（把上一个 motif 的结论当作"
+                 "下一个 motif 的前提），那是 contract.md §7 列的可演化面。"
+                 "recall_structural_ceiling 给出了在当前模板深度下 recall 的"
+                 "加权上限——**任何改动的 recall 都不可能超过它**，"
+                 "所以拿它当目标之前先确认它有多高。",
+        source="guidance 缓存的 ATOM 记录 + cases.tsv 的 GP_REL 记录"))
+
     return probes
 
 
@@ -733,6 +775,38 @@ def runtime_probes(results_path):
         if_false="precision 不是短板，应查 recall 或 cost 侧。",
         source="评测结果的 path_precision / path_recall 列"))
 
+    # precision 与 recall 互为镜像，两条都要有：短板会随改动翻转
+    # （gen0→gen1 从 precision 短板翻成 recall 短板）。只有一条的话，
+    # 翻转之后诊断器就看不到新短板在哪——实测第 4 代之前 LLM 连续 3 次
+    # 提议被证伪的前提，正是因为清单里只有「precision 是短板」这一条，
+    # 而它已经翻成 False，于是没有任何探针指出「现在是 recall 侧」。
+    probes.append(Probe(
+        "recall_is_the_short_side",
+        "path_recall 显著低于 path_precision（f1 的短板在 recall 一侧）",
+        {"mean_precision": round(mp, 6), "mean_recall": round(mr, 6),
+         "ratio": round(mr / mp, 4) if mp else None},
+        holds=(mp > 0 and mr < 0.5 * mp),
+        if_true="主键 path_f1 是调和平均、对短板敏感，因此**抬 recall 的边际"
+                "收益最大**；继续压 precision（例如更激进的去重或更窄的 beam）"
+                "会压低 f1。",
+        if_false="recall 不是短板。注意本条为 False 不代表 recall 已经够高，"
+                 "只代表它不比 precision 差一半以上；"
+                 "两侧都低时应看 template_depth_can_cover_golden_path。",
+        source="评测结果的 path_precision / path_recall 列"))
+
+    # --- 2. 单 motif 链在结构上能否覆盖整条 golden 路径 -------------------
+    #
+    # 这是「recall 上不去」的**结构性**解释，与预算无关、与策略无关。
+    # 一条单 motif 链派生的三元组 = head + 全部正前件，
+    # 而 golden 路径有 h 个三元组。若 1 + 前件数 < h，则无论怎么调策略，
+    # 该案 recall 的上限就是 (1 + 前件数) / h。
+    probes.append(Probe(
+        "template_depth_can_cover_golden_path",
+        "单个 motif 派生的三元组数足以覆盖 golden 路径的全部跳",
+        {"note": "需要 golden 跳数分布与模板前件深度，见 dataset 侧同名探针"},
+        holds=None,
+        source="运行期结果里没有 golden 跳数，本条由 dataset 侧计算"))
+
     return probes
 
 
@@ -756,6 +830,14 @@ def all_probes(cases_path, guidance_path, results_path=None,
                       if zero_cases else None)
     for p in budget_scaling_probes(budget_scaled_path, zero_cases):
         out[p.id] = p
+    # template_depth_can_cover_golden_path 在 dataset 侧算出真值、
+    # 在 runtime 侧是 holds=None 的占位（运行期结果里没有 golden 跳数）。
+    # 用真值覆盖占位，否则诊断器看到的是「无从判定」。
+    if "template_depth_can_cover_golden_path" in out:
+        ds = {p.id: p for p in dataset_probes(cases_path, guidance_path)}
+        real = ds.get("template_depth_can_cover_golden_path")
+        if real is not None and real.holds is not None:
+            out["template_depth_can_cover_golden_path"] = real
     for p in budget_sufficiency_probes(budget_scaled_path,
                                        search_budget_graph_op):
         out[p.id] = p

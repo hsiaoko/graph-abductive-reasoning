@@ -103,7 +103,8 @@ def better(a, b):
     return a["cost"] < b["cost"]
 
 
-def verify_mechanism(expected_changes, cases_path, guidance_path, child_results):
+def verify_mechanism(expected_changes, cases_path, guidance_path, child_results,
+                     budget_scaled_path=None, search_budget_graph_op=None):
     """核对 issue 声称的**后置条件**是否真的发生。
 
     与 depends_on_premises 的分工：后者是「我假设什么为真」（在生成前核对），
@@ -118,27 +119,76 @@ def verify_mechanism(expected_changes, cases_path, guidance_path, child_results)
     """
     if not expected_changes:
         return {"checked": False, "reason": "issue 未声明后置条件"}
-    probes = premise_lib.all_probes(cases_path, guidance_path, child_results)
+    # 传入放大实验结果与预算额度，否则依赖这两者的探针会退化成
+    # holds=None（无从判定），于是声明它们的后置条件永远无法确认——
+    # 那会让「机制已确认」变成「机制没被检验」，方向恰好是危险的那一侧。
+    probes = premise_lib.all_probes(cases_path, guidance_path, child_results,
+                                    budget_scaled_path,
+                                    search_budget_graph_op)
     by_id = {p.id: p for p in probes}
     rows = []
     all_ok = True
     for e in expected_changes:
         pid = e.get("id")
-        want = e.get("expected_holds")
         p = by_id.get(pid)
         if p is None:
-            rows.append({"id": pid, "expected": want, "actual": None,
-                         "ok": False, "note": "探针清单里没有这个 id"})
+            rows.append({"id": pid, "kind": "unknown", "expected": None,
+                         "actual": None, "ok": False,
+                         "note": "探针清单里没有这个 id"})
+            all_ok = False
+            continue
+
+        # 两种后置条件形式：
+        #   (a) expected_holds: bool        —— 断言探针的真假**翻转**
+        #   (b) expected: {field, op, value} —— 断言探针 value 里某个量跨过阈值
+        # (b) 是必需的：布尔翻转的粒度常常是错的。第 4 代实测——诊断的
+        # 文字预测是「budget_exhausted 从 37/51 降到约 15~20」，但它声明的
+        # 后置条件是 budget_binds → False（即降到 0）。实际降到 10/51，
+        # 机制**完全按文字描述发生了**（cost 还降了 23.4%、质量逐位不变），
+        # 而布尔条件没翻转，于是一次真正的 Pareto 改进被误判为
+        # 「机制未确认」而拒绝。「下降但不翻转」这类预测用布尔表达不了。
+        q = e.get("expected")
+        if isinstance(q, dict):
+            field = q.get("field")
+            op = q.get("op")
+            want = q.get("value")
+            actual = (p.value or {}).get(field) if isinstance(p.value, dict) else None
+            if actual is None:
+                ok, note = False, f"探针 {pid} 的 value 里没有字段 {field}"
+            elif not isinstance(actual, (int, float)) or \
+                    not isinstance(want, (int, float)):
+                ok, note = False, "定量比较要求两侧都是数值"
+            else:
+                ok = {"<=": actual <= want, ">=": actual >= want,
+                      "<": actual < want, ">": actual > want,
+                      "==": actual == want}.get(op)
+                if ok is None:
+                    ok, note = False, f"未知的比较符 {op!r}"
+                else:
+                    note = ""
+            rows.append({"id": pid, "kind": "quantitative",
+                         "expected": f"{field} {op} {want}", "actual": actual,
+                         "probe_holds": p.holds, "value": p.value,
+                         "ok": bool(ok), "note": note})
+            if not ok:
+                all_ok = False
+            continue
+
+        want = e.get("expected_holds")
+        if not isinstance(want, bool):
+            rows.append({"id": pid, "kind": "malformed", "expected": want,
+                         "actual": p.holds, "ok": False,
+                         "note": "既没有 expected（定量）也没有布尔 expected_holds"})
             all_ok = False
             continue
         ok = (p.holds == want)
-        # holds 为 None（分布类事实）不能被当作后置条件：
+        # holds 为 None（分布类事实）不能被当作布尔后置条件：
         # 它没有真假，声称它「翻转」是无意义的。
         if p.holds is None:
             ok = False
-        rows.append({"id": pid, "expected": want, "actual": p.holds,
-                     "value": p.value, "ok": ok,
-                     "note": ("holds 为 None，分布类事实不能当后置条件"
+        rows.append({"id": pid, "kind": "boolean", "expected": want,
+                     "actual": p.holds, "value": p.value, "ok": ok,
+                     "note": ("holds 为 None，分布类事实不能当布尔后置条件"
                               if p.holds is None else "")})
         if not ok:
             all_ok = False
@@ -225,6 +275,11 @@ def main():
                     help="产出该子代的诊断 JSON；给了就核对它声称的后置条件")
     ap.add_argument("--cases", default="", help="case IR，核对后置条件时需要")
     ap.add_argument("--guidance", default="", help="guidance 缓存，同上")
+    ap.add_argument("--budget-scaled-results", default="",
+                    help="零链案在放大预算下的重跑结果；机制核对需要它才能"
+                         "判定 budget_sufficient / recover_with_budget 两条探针")
+    ap.add_argument("--search-budget-graph-op", type=float, default=0.0,
+                    help="kGraphOp 的搜索预算额度（limit × (1 − B_s 比例)）")
     args = ap.parse_args()
 
     result = compare(args.parent, args.child)
@@ -235,7 +290,9 @@ def main():
         epc = (diag.get("issue") or {}).get("expected_premise_changes") or []
         if args.cases and args.guidance:
             result["mechanism"] = verify_mechanism(
-                epc, args.cases, args.guidance, args.child)
+                epc, args.cases, args.guidance, args.child,
+                args.budget_scaled_results or None,
+                args.search_budget_graph_op or None)
             result["mechanism"]["issue_id"] = (diag.get("issue") or {}).get("id")
             # 机制未确认时，即使分数变好也不能记为这一代的功劳：
             # 那属于 compare 里的 (c) 类，会把改进归因到错误的改动上。
@@ -288,10 +345,16 @@ def main():
             print(f"  机制后置条件（issue {mech.get('issue_id')}）：{mark}",
                   file=sys.stderr)
             for d in mech.get("details", []):
-                print(f"    {d['id']}: 期望 holds={d['expected']} "
-                      f"实测 holds={d['actual']} "
-                      f"{'✓' if d['ok'] else '✗'} {d.get('note', '')}",
-                      file=sys.stderr)
+                if d.get("kind") == "quantitative":
+                    print(f"    {d['id']}.{d['expected']} "
+                          f"实测={d['actual']} "
+                          f"{'✓' if d['ok'] else '✗'} {d.get('note', '')}",
+                          file=sys.stderr)
+                else:
+                    print(f"    {d['id']}: 期望 holds={d['expected']} "
+                          f"实测 holds={d['actual']} "
+                          f"{'✓' if d['ok'] else '✗'} {d.get('note', '')}",
+                          file=sys.stderr)
             if not mech.get("all_confirmed"):
                 # 只在**真的因机制未确认而降级**时才说「假因果」。
                 # 若已经是 no_op_change，分数根本没变，说「分数变好」是错的，

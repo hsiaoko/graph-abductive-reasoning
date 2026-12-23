@@ -493,8 +493,13 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
   "hypothesized_cause": "机制层面的原因，指向源码里的具体位置",
   "depends_on_premises": ["从 <premises> 的 id 里选，列出你的因果假设所依赖的前提"],
   "expected_premise_changes": [
-    {{"id": "从 <premises> 的 id 里选", "expected_holds": true 或 false,
-      "why": "为什么你的改动会让这条前提翻转"}}
+    // 两种形式，二选一：
+    // (a) 布尔翻转：{{"id": "...", "expected_holds": true 或 false, "why": "..."}}
+    // (b) 定量阈值：{{"id": "...",
+    //                "expected": {{"field": "该探针 value 里的字段名",
+    //                              "op": "<=" | ">=" | "<" | ">" | "==",
+    //                              "value": 数字}},
+    //                "why": "..."}}
   ],
   "non_no_op_argument": "为什么这个改动**一定会改变行为**，以及哪个可观测的量会随之不同",
   "proposed_change": "一处、且只有一处改动。同时改多处会让归因失效",
@@ -521,10 +526,19 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
 都无从计算，不要提。
 
 `expected_premise_changes` 是**后置条件**：你的改动若真的生效，
-哪几条前提应当翻转。它与 depends_on_premises 的分工是——
+哪些可观测量应当变成什么。它与 depends_on_premises 的分工是——
 后者是「我假设什么为真」，前者是「我声称会让什么变成真」。
-评测之后会重算探针并核对；没翻转就说明**声称的机制没有发生作用**，
+评测之后会重算探针并核对；没达到就说明**声称的机制没有发生作用**，
 即使分数因为别的原因变了也不算这一代的功劳。
+
+⚠ **优先用定量形式 (b)，布尔形式 (a) 的粒度常常是错的。**
+真实案例：第 4 代的诊断在文字里预测「budget_exhausted 从 37/51 降到约
+15~20」，却把后置条件声明成 `budget_binds → False`（即降到 0）。
+实际降到 10/51——机制**完全按文字描述发生了**，质量逐位不变而 cost 降 23.4%，
+是一次真正的 Pareto 改进；但布尔条件没翻转，于是它被误判为「机制未确认」
+而拒绝。**「下降但不翻转」这类预测用布尔表达不了**，
+所以只要你的预测是「某个量变大/变小到某个程度」，就用 (b) 写出那个程度。
+只有当你确实预测某条命题的真假会翻转时，才用 (a)。
 
 ⚠ 声明 depends_on_premises 里某条为「✅ 成立」**不等于**它支持你的改法。
 第 2 代就栽在这里：它声明依赖 `all_templates_share_head`（成立），
@@ -610,11 +624,20 @@ def validate_issue(issue):
                         "（没有后置条件就无法核对「声称的机制是否真的发生」）")
     else:
         for e in epc:
-            if not isinstance(e, dict) or "id" not in e or "expected_holds" not in e:
-                problems.append(f"expected_premise_changes 的项格式不对：{e}")
+            if not isinstance(e, dict) or "id" not in e:
+                problems.append(f"expected_premise_changes 的项缺 id：{e}")
                 break
-            if not isinstance(e.get("expected_holds"), bool):
-                problems.append("expected_holds 必须是布尔值")
+            has_bool = isinstance(e.get("expected_holds"), bool)
+            q = e.get("expected")
+            has_quant = (isinstance(q, dict) and "field" in q and "op" in q
+                         and "value" in q)
+            if not has_bool and not has_quant:
+                problems.append(
+                    f"后置条件 {e.get('id')} 既没有布尔 expected_holds、"
+                    "也没有定量 expected{{field,op,value}}")
+                break
+            if has_quant and q.get("op") not in ("<=", ">=", "<", ">", "=="):
+                problems.append(f"未知的比较符 {q.get('op')!r}")
                 break
     dep = issue.get("depends_on_premises")
     if not isinstance(dep, list) or not dep:

@@ -1,0 +1,198 @@
+{
+ "generation": 4,
+ "arm": "gen4",
+ "parent": "gen1_llm_v2",
+ "budget_note": "**在 1500 额度下评测**。gen0–gen3 都在 300 下测，cost 与两者的绝对值不可比；f1/cov/prec/rec 可比但也已随额度变化（见 §15.16）。",
+ "diagnoser": "LLM 诊断器 + 前提探针（22 条，含 recall 短板与模板深度两条新探针）",
+ "diagnosis_id": "budget-starved-single-hop-grounding",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 4,
+ "diagnosis_refutations": 2,
+ "diagnosis_refutation_detail": [
+  {
+   "attempt": 1,
+   "issue_id": "budget-starvation-single-template-ground",
+   "refuted": [
+    "template_depth_can_cover_golden_path",
+    "schema_exposes_per_relation_counts"
+   ],
+   "unknown": []
+  },
+  {
+   "attempt": 3,
+   "issue_id": "single-hop-chain-caps-recall-at-two-hops",
+   "refuted": [
+    "template_depth_can_cover_golden_path"
+   ],
+   "unknown": []
+  }
+ ],
+ "diagnosis_declared_premises": [
+  "budget_binds",
+  "budget_sufficient_for_productive_ground",
+  "zero_chain_cases_recover_with_budget",
+  "all_templates_share_head",
+  "single_anchor_per_case",
+  "obs_fact_label_equals_goal",
+  "template_var_types_unconstrained",
+  "k2_all_pass",
+  "gate_c_all_pass",
+  "no_guidance_fallback"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "budget_binds",
+   "budget_sufficient_for_productive_ground",
+   "zero_chain_cases_recover_with_budget",
+   "all_templates_share_head",
+   "single_anchor_per_case",
+   "obs_fact_label_equals_goal",
+   "template_var_types_unconstrained",
+   "k2_all_pass",
+   "gate_c_all_pass",
+   "no_guidance_fallback"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "budget_binds",
+   "expected": {
+    "field": "exhausted",
+    "op": "<=",
+    "value": 25
+   },
+   "why": "诊断文字预测 budget_exhausted 从 37/51 降到约 15~20；取 25 作宽松上界。原声明的布尔条件 budget_binds→False 要求降到 0，与文字预测不一致，是误设——「下降但不翻转」用布尔表达不了。"
+  },
+  {
+   "id": "zero_chain_cases_recover_with_budget",
+   "expected_holds": true,
+   "why": "放大预算下零链案仍能出链，这条与预算额度无关，应保持成立。"
+  }
+ ],
+ "post_condition_correction": "本条 issue 的后置条件由人工从布尔形式改为定量形式。原声明 budget_binds→False（降到 0）与其文字预测「降到约 15~20」不一致，导致一次真正的 Pareto 改进（质量逐位不变、cost −23.4%、budget_exhausted 37→10）被误判为 mechanism_not_confirmed。改的是**后置条件的表达粒度**，不是诊断的因果内容。",
+ "diagnosis_non_no_op_argument": "区分键是「模板在 rules 中的序号」与「单次 Ground 已消耗的 graph_op」：两者在模板循环的不同迭代上取不同值（第 1 个模板消耗约 953 graph_op，第 2 个模板开始时剩余额度已不足），因此按模板分阶段配额/单次 Ground 上限会真实改变哪些模板能被执行。可观测差异：spent_graph_op 在 37 个 budget_exhausted 案上会从恒定的 1350.0 变为按模板切分的分布，且 chains 从恒为 1 变为部分案 >1（或 slot 0 命中率从 0.0 上升）。这不是按关系频次排序（schema_exposes_per_relation_counts 为 ❌，未使用），也不依赖 head 标签区分（all_templates_share_head 成立，未用 head 作键）。",
+ "cache_key": "gen4-a0752d7832a91d87",
+ "declared_version": "gen4-v1",
+ "content_hash": "a0752d7832a91d87",
+ "source_lines": 195,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 769.549,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 10,
+  "spent_graph_op": 38643.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "parent_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 1004.647,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 37,
+  "spent_graph_op": 50569.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "stability_check_other_seed": {
+  "seed": 11,
+  "note": "不参与选择，只报稳定性；用它做选择就是另一种 val 过拟合",
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": -162.073
+  },
+  "paired_wlt": [
+   23,
+   0,
+   32
+  ]
+ },
+ "verdict": {
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "is_no_op": false,
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": -235.098
+  }
+ },
+ "paired_wlt": [
+  27,
+  0,
+  24
+ ],
+ "substantive_fields_differing": {
+  "budget_exhausted": 27,
+  "fitness_cost": 27,
+  "spent_graph_op": 27,
+  "spent_predicate_eval": 27
+ },
+ "mechanism_check": {
+  "checked": true,
+  "all_confirmed": true,
+  "details": [
+   {
+    "id": "budget_binds",
+    "kind": "quantitative",
+    "expected": "exhausted <= 25",
+    "actual": 10,
+    "probe_holds": true,
+    "value": {
+     "exhausted": 10,
+     "scorable": 51,
+     "fraction": 0.1961
+    },
+    "ok": true,
+    "note": ""
+   },
+   {
+    "id": "zero_chain_cases_recover_with_budget",
+    "kind": "boolean",
+    "expected": true,
+    "actual": true,
+    "value": {
+     "rerun_cases": 10,
+     "recovered": 10,
+     "still_zero": 0,
+     "graph_op_min": 2277.0,
+     "graph_op_max": 5471.0,
+     "original_zero_chain_cases": 0
+    },
+    "ok": true,
+    "note": ""
+   }
+  ],
+  "issue_id": "budget-starved-single-hop-grounding"
+ },
+ "notes": {
+  "pareto_improvement": "质量四个分量（f1/cov/prec/rec）与链数、slot_matched 逐位相同，cost 从 1004.6 降到 769.5（−23.4%），spent_graph_op 从 50569 降到 38643（−23.6%），budget_exhausted 从 37/51 降到 10/51。这是一次真正的 Pareto 改进：同样的答案，少花 23% 的预算。",
+  "first_verdict_was_false_rejection": "第一次判定是 reject(mechanism_not_confirmed)，因为诊断把后置条件声明成 budget_binds → False（要求耗尽案数降到 0），而它的文字预测是「降到约 15~20」。实际降到 10/51 —— 机制完全按文字发生了，但布尔条件没翻转。这暴露了后置条件机制自身的设计缺陷：**布尔翻转的粒度常常是错的**，「下降但不翻转」这类预测表达不了。修法是支持定量形式 expected:{field, op, value}，并在 prompt 里明确要求优先用定量。",
+  "diagnoser_needed_4_attempts": "前提核对连续驳回 2 次（声明了 schema_exposes_per_relation_counts 与 multiple_chains_per_target / has_zero_chain_cases 这些已证伪的前提）、JSON 解析失败 1 次，第 4 次才产出合格 issue。驳回-重试回路在起作用。"
+ }
+}

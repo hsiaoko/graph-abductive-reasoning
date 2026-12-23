@@ -413,9 +413,19 @@ def main():
     ap.add_argument("--incumbent", default="g1_t0_b0_d0",
                     help="起始现役的规范名（默认 all：全吐、不截断、不去重）")
     ap.add_argument("--seed", type=int, default=7, help="提议器的随机种子")
-    ap.add_argument("--limit-graph-op", type=float, default=300.0)
-    ap.add_argument("--limit-certificate", type=float, default=300.0)
-    ap.add_argument("--limit-predicate-eval", type=float, default=300.0)
+    # 预算额度属 **Instance 声明**（architecture.md §3：Improver 不可生成）。
+    # 2026-12-23 由 300 提到 1500，走 §11.1 人工审计、用户批准。
+    # 理由：搜索预算 = limit × (1 − B_s 比例 0.1) = 270，而单模板递增扫描实测
+    # **单个最便宜的有效模板**需 953.4 graph_op/案，缺口 3.53 倍，
+    # 于是 20%（10/51）的案结构性不可达、path_recall 上限被钉死在 0.3562。
+    # 提到 1500（搜索 1350）后零链案 10 → 0，gen1 的 f1 0.3745 → 0.4706（+25.7%）。
+    #
+    # ⚠ 提额后所有 cost 数字与 300 时代的**不可比**（gen1 的 cost 219 → 1005），
+    # 且 G1/G2/G3 都在 300 下测过，须重测。三个分量同比例放大 5×，
+    # 以保持预算**剖面**不变——只改尺度，不改相对约束，这样分差仍可归因到策略。
+    ap.add_argument("--limit-graph-op", type=float, default=1500.0)
+    ap.add_argument("--limit-certificate", type=float, default=1500.0)
+    ap.add_argument("--limit-predicate-eval", type=float, default=1500.0)
     ap.add_argument("--allow-missing-gate-c", action="store_true",
                     help="Gate C 未实现时仍继续。默认关闭：§8.2 把 Gate C 排在 "
                          "Gate D 之前，未通过的候选本不该进评测")

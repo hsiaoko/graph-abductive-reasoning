@@ -165,9 +165,12 @@ def main():
     ap.add_argument("--seeds", type=int, default=5, help="每个变体的 run 次数 k")
     ap.add_argument("--sample-sizes", default="40,100,200",
                     help="逗号分隔的子集大小；每个尺寸各算一次 V_b/V_w")
-    ap.add_argument("--limit-graph-op", type=float, default=300.0)
-    ap.add_argument("--limit-certificate", type=float, default=300.0)
-    ap.add_argument("--limit-predicate-eval", type=float, default=300.0)
+    # 2026-12-23 起额度为 1500（搜索预算 1350），此前是 300（搜索 270）。
+    # 属 Instance 声明变更，走 §11.1 人工审计、用户批准；理由与影响见
+    # architecture.md §15.16。三个分量同比例放大 5× 以保持预算剖面不变。
+    ap.add_argument("--limit-graph-op", type=float, default=1500.0)
+    ap.add_argument("--limit-certificate", type=float, default=1500.0)
+    ap.add_argument("--limit-predicate-eval", type=float, default=1500.0)
     ap.add_argument("--truncate-answer", type=int, default=256)
     ap.add_argument("--threshold", type=float, default=3.0,
                     help="§14.1 的 V_b/V_w 门槛")

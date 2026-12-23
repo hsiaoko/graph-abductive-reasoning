@@ -401,8 +401,16 @@ def main():
                                        "expected_holds": True}],
                                      cases, guid, g1res)
             expect(not m4["all_confirmed"] and
-                   "不能当后置条件" in m4["details"][0]["note"],
-                   "分布类事实（holds=None）被拒绝当后置条件并说明原因")
+                   "不能当布尔后置条件" in m4["details"][0]["note"],
+                   "分布类事实（holds=None）被拒绝当**布尔**后置条件并说明原因")
+            # 但它可以当**定量**后置条件：分布类探针的 value 里有数值字段，
+            # 断言某个字段跨过阈值是有意义的（例如 golden 跳数分布）。
+            m4q = cg.verify_mechanism(
+                [{"id": "slot_count_distribution",
+                  "expected": {"field": "3", "op": ">=", "value": 100}}],
+                cases, guid, g1res)
+            expect(m4q["checked"] and m4q["details"][0]["kind"] == "quantitative",
+                   "分布类探针可用于定量后置条件（断言其 value 里的数值字段）")
 
             # 未声明后置条件 → checked=False，不假装核对过
             m5 = cg.verify_mechanism([], cases, guid, g1res)
@@ -536,6 +544,97 @@ def main():
                         "zero-yield-cases", "k2-violation", "no-issue-found"):
                 expect(rid in dg.RULE_EXPECTED_CHANGES,
                        f"规则 {rid} 有后置条件登记")
+
+        # --- 18. 定量后置条件（布尔粒度会误拒真改进）---------------------
+        #
+        # 回归用例来自第 4 代实测：诊断文字预测「budget_exhausted 37/51 →
+        # 约 15~20」，却把后置条件声明成 budget_binds → False（降到 0）。
+        # 实际降到 10/51，机制完全按文字发生了（质量逐位不变、cost −23.4%），
+        # 但布尔条件没翻转 → 一次真正的 Pareto 改进被误判为
+        # mechanism_not_confirmed 而拒绝。「下降但不翻转」用布尔表达不了。
+        if os.path.exists(cases) and os.path.exists(g1res):
+            g4 = os.path.join(ROOT, "eval", "lineage", "gen4", "results.tsv")
+            scaled = os.path.join(ROOT, "eval", "lineage", "gen1_llm_v2",
+                                  "zero_chain_budget_scaled.tsv")
+            if os.path.exists(g4):
+                # 布尔形式：budget_binds 仍为 True → 判未确认（这就是误拒）
+                mb = cg.verify_mechanism(
+                    [{"id": "budget_binds", "expected_holds": False}],
+                    cases, guid, g4, scaled, 1350.0)
+                expect(mb["checked"] and not mb["all_confirmed"],
+                       "布尔后置条件 budget_binds→False 在 gen4 上未确认"
+                       "（实际 exhausted 37→10，机制生效了但没翻转）")
+                expect(mb["details"][0]["kind"] == "boolean",
+                       "该项被识别为布尔形式")
+
+                # 定量形式：同一条探针、同一个改动，判确认
+                mq = cg.verify_mechanism(
+                    [{"id": "budget_binds",
+                      "expected": {"field": "exhausted", "op": "<=",
+                                   "value": 25}}],
+                    cases, guid, g4, scaled, 1350.0)
+                expect(mq["checked"] and mq["all_confirmed"],
+                       "定量后置条件 exhausted <= 25 在 gen4 上确认（实测 10）")
+                expect(mq["details"][0]["kind"] == "quantitative" and
+                       mq["details"][0]["actual"] == 10,
+                       f"定量项读出实测值 10（实得 {mq['details'][0]['actual']}）")
+
+                # 定量条件也要能判失败：阈值定得太紧
+                mt = cg.verify_mechanism(
+                    [{"id": "budget_binds",
+                      "expected": {"field": "exhausted", "op": "<=",
+                                   "value": 5}}],
+                    cases, guid, g4, scaled, 1350.0)
+                expect(mt["checked"] and not mt["all_confirmed"],
+                       "阈值定得过紧（<=5）时定量条件正确地判未确认")
+
+                # 字段名写错 / 比较符未知 → 判未确认并说明，不静默通过
+                for bad, why in [
+                        ({"id": "budget_binds",
+                          "expected": {"field": "no_such_field", "op": "<=",
+                                       "value": 25}}, "字段名不存在"),
+                        ({"id": "budget_binds",
+                          "expected": {"field": "exhausted", "op": "~=",
+                                       "value": 25}}, "比较符未知")]:
+                    r = cg.verify_mechanism([bad], cases, guid, g4,
+                                            scaled, 1350.0)
+                    expect(not r["all_confirmed"] and r["details"][0]["note"],
+                           f"{why} → 判未确认并给出说明")
+
+                # 定量条件不能用在没有 value 字典的探针上
+                r = cg.verify_mechanism(
+                    [{"id": "no_such_probe",
+                      "expected": {"field": "x", "op": "<=", "value": 1}}],
+                    cases, guid, g4, scaled, 1350.0)
+                expect(not r["all_confirmed"] and
+                       r["details"][0]["kind"] == "unknown",
+                       "定量形式同样拒绝清单外的探针 id")
+            else:
+                print("  SKIP  缺 gen4 结果，跳过定量后置条件测试")
+
+        # --- 19. validate_issue 接受两种后置条件形式 ---------------------
+        base_issue = {"id": "x", "symptom": "s", "hypothesized_cause": "c",
+                      "proposed_change": "p", "expected_effect": "e",
+                      "non_no_op_argument": "n",
+                      "evidence": {}, "must_not_change": [],
+                      "depends_on_premises": ["budget_binds"]}
+        for epc, ok, what in [
+                ([{"id": "budget_binds", "expected_holds": False}], True,
+                 "布尔形式合格"),
+                ([{"id": "budget_binds",
+                   "expected": {"field": "exhausted", "op": "<=",
+                                "value": 25}}], True, "定量形式合格"),
+                ([{"id": "budget_binds"}], False,
+                 "既无 expected_holds 也无 expected → 不合格"),
+                ([{"id": "b", "expected": {"field": "f", "op": "~=",
+                                           "value": 1}}], False,
+                 "未知比较符 → 不合格"),
+                ([{"expected_holds": True}], False, "缺 id → 不合格"),
+        ]:
+            issue = dict(base_issue)
+            issue["expected_premise_changes"] = epc
+            problems = dg.validate_issue(issue)
+            expect((not problems) == ok, f"{what}（problems={problems}）")
 
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")

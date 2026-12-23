@@ -1,0 +1,24 @@
+{
+ "gen": 4,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen4/solver.cc",
+ "so_path": "/tmp/gen4/solver.so",
+ "content_hash": "a0752d7832a91d87",
+ "declared_version": "gen4-v1",
+ "diagnosis": "诊断：模板循环对每个模板无条件 `Ground`，而 16 个模板 head 谓词相同，每个模板的 Ground 都会把同一批 head 绑定重展开，前 1~2 个模板就把 1350 graph_op 搜索预算烧光（needed_per_template≈953，1350/953≈1.4），后续模板永远轮不到，`search_budget_exhausted()` 在模板循环内提前 break，产出被截断为单链单跳，slot 0 命中率为 0。\n修法：把模板循环内的 `if (search_budget_exhausted()) break;` 改为「剩余搜索额度不足一个模板的最小 Ground 成本时，跳过该模板而非终止循环」，让后续模板仍有机会执行；其余逻辑（head 绑定、叶前提、去重、Finalize、返回值）完全不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen4/solver.so /tmp/gen4/solver.cc",
+ "diagnosis_path": "/tmp/diag_g1_at1500.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 41860,
+ "cache_key": "gen4-a0752d7832a91d87"
+}
