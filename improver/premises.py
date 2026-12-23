@@ -40,6 +40,7 @@ import collections
 import csv
 import json
 import os
+import re
 
 csv.field_size_limit(10**9)
 
@@ -357,6 +358,191 @@ def _fnum(row, key):
         return 0.0
 
 
+def _scan_schema_view_accessors():
+    """扫 solver_api.h 里 SchemaView 声明的方法名。
+
+    用静态扫描而不是写死一个布尔值：SchemaView 是窄腰的一部分，
+    将来若加了按关系的频次访问器，这条探针必须自动跟着翻转，
+    否则它会继续告诉诊断器「排序类改动不可行」，而那时已经可行了。
+    写死常量的探针是谎言的温床——它带着「已核对」的可信度。
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "kernel", "include", "rsi", "kernel", "solver_api.h")
+    if not os.path.exists(path):
+        return None, path
+    with open(path, encoding="utf-8") as f:
+        body = f.read()
+    begin = body.find("class SchemaView")
+    if begin < 0:
+        return None, path
+    end = body.find("\nclass ", begin + 1)
+    section = body[begin:end if end > 0 else len(body)]
+    names = re.findall(r"virtual\s+[\w:<>,\s\*&]+?\b(\w+)\s*\([^)]*\)\s*const\s*=\s*0",
+                       section)
+    return sorted(set(names)), path
+
+
+# 「按关系的边频次」这类访问器的名字模式。命中任一个即认为可排序。
+_FREQ_ACCESSOR_RE = re.compile(
+    r"(edge_count_of|edges_of_label|label_frequency|edge_frequency|"
+    r"count_of_label|degree_of_label|relation_count)")
+
+
+def api_capability_probes():
+    """Solver 经窄腰能拿到什么。这决定哪些改法**可实施**。
+
+    第 2 代之所以是 no-op，一半原因是排序键恒定，另一半是它提议的键
+    （按关系频次排序）在当前 SchemaView 下**根本无从计算**——
+    SchemaView 只给 edge_types() 与全局 edge_count()，没有按关系的计数。
+    诊断器不知道这一点，于是提议了一个既恒定又不可算的键。
+    """
+    names, path = _scan_schema_view_accessors()
+    probes = []
+    if names is None:
+        probes.append(Probe(
+            "schema_view_scannable", "能扫到 SchemaView 的方法声明",
+            {"path": path}, holds=False,
+            if_false="扫不到 SchemaView，API 能力探针全部失效，"
+                     "诊断器将不知道哪些改法可实施。",
+            source=path))
+        return probes
+    joined = " ".join(names)
+    has_freq = bool(_FREQ_ACCESSOR_RE.search(joined))
+    probes.append(Probe(
+        "schema_exposes_per_relation_counts",
+        "SchemaView 暴露了「按关系/标签的边计数」访问器",
+        {"accessors": names, "matched_frequency_accessor": has_freq},
+        holds=has_freq,
+        if_true="Solver 可以在运行期按关系频次给模板排序，"
+                "因此「频次优先」类的排序改法是**可实施**的。",
+        if_false="Solver **拿不到**按关系的边频次（只有 edge_types() 与全局 "
+                 "edge_count()）。因此任何「按关系频次排序模板」的改法都无从计算，"
+                 "提出来只会是 no-op。要按频次排序得先扩 SchemaView"
+                 "（属 Kernel API 变更，走 §11.1 人工审计）。"
+                 "在扩之前，解决「预算被前几个模板烧光」只能走**不依赖区分键**的路子："
+                 "给单次 Ground 设扩展上限、按模板分阶段配预算、"
+                 "或在预算接近耗尽时保留余量给尚未尝试的模板。",
+        source=f"{path} 的 SchemaView 声明（静态扫描，随头文件自动更新）"))
+    return probes
+
+
+def budget_scaling_probes(scaled_results_path, original_zero_chain_cases):
+    """「零链案在放大预算后能否产出链」——区分两种成因的决定性实验。
+
+    零链案有两种完全不同的成因，处置相反：
+      (i)  预算饿死：能出结果的模板排在后面，前面的把预算烧光了
+           → 处置是预算分配 / 扩展上限，与模板内容无关
+      (ii) 压根没有可用模板：该案的 head 前件在图里没有匹配
+           → 处置是提议侧（换模板、多跳组装），调预算无用
+    只看原预算下的输出**分不出这两者**：两者都表现为 chains=0 且
+    budget_exhausted=1（(ii) 也会把预算烧在徒劳的枚举上）。
+
+    因此必须做一次放大预算的重跑。这不是推测，是实验。
+    """
+    probes = []
+    if not scaled_results_path or not os.path.exists(scaled_results_path):
+        probes.append(Probe(
+            "zero_chain_cases_recover_with_budget",
+            "零链案在放大预算后能产出链",
+            {"note": "未提供放大预算的重跑结果，无法判定成因是 (i) 还是 (ii)"},
+            holds=None,   # 测不出来就是测不出来，不猜
+            source="需要 --budget-scaled-results"))
+        return probes
+    with open(scaled_results_path, encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(
+            (line for line in f if not line.startswith("#")), delimiter="\t")
+            if r.get("status") == "ok"]
+    if not rows:
+        probes.append(Probe(
+            "zero_chain_cases_recover_with_budget",
+            "零链案在放大预算后能产出链",
+            {"note": "放大预算的结果文件里没有可评分案"},
+            holds=None, source=scaled_results_path))
+        return probes
+    recovered = [r for r in rows if float(r.get("chains") or 0) > 0]
+    still_zero = [r for r in rows if float(r.get("chains") or 0) == 0]
+    graph_ops = [float(r.get("spent_graph_op") or 0) for r in rows]
+    probes.append(Probe(
+        "zero_chain_cases_recover_with_budget",
+        "零链案在放大预算后能产出链（→ 成因是预算饿死，不是没有可用模板）",
+        {"rerun_cases": len(rows), "recovered": len(recovered),
+         "still_zero": len(still_zero),
+         "graph_op_min": round(min(graph_ops), 1) if graph_ops else None,
+         "graph_op_max": round(max(graph_ops), 1) if graph_ops else None,
+         "original_zero_chain_cases": original_zero_chain_cases},
+        holds=(len(recovered) == len(rows) and len(rows) > 0),
+        if_true="成因是 **(i) 预算饿死**：能出结果的模板确实存在，只是排不到。"
+                "处置是预算分配 / 单次 Ground 的扩展上限，"
+                "**不要**去改模板或提议侧。"
+                "注意 min/max graph_op 给出了「要出结果至少需要多少额度」的量级。",
+        if_false="有案在放大预算后仍然零链 → 至少部分是 **(ii) 没有可用模板**。"
+                 "对这些案调预算无用，处置在提议侧（换模板 / 多跳组装）。",
+        source=scaled_results_path))
+    return probes
+
+
+def budget_sufficiency_probes(scaled_results_path, search_budget_graph_op):
+    """预算是否够**一次**有效 Ground。这决定「重新分配预算」这类改法可不可行。
+
+    第 3 代就栽在这里：诊断正确识别了「预算饿死」（放大 370 倍后 10/10 零链案
+    都能出链），并提议按「剩余额度 / 尚未尝试的模板数」给单次 Ground 设上限。
+    结果是**原来的 10 个零链案一个都没救回来，反而弄坏了 5 个原本正常的案**
+    （零链案 10 → 15，两代的 spent_graph_op 合计逐位相同 = 10609）。
+
+    原因：搜索预算是 300 × (1 − 0.1) = 270，分给 16 个模板每个约 17；
+    而放大实验测出**单个**有效模板需要 2277–5471 graph_op。
+    总额比任何一次有效 Ground 所需的量小一个数量级，
+    因此**任何**分配策略都救不回这些案——不是策略选得不好，是总额不够。
+    而预算额度属 Instance 声明（Improver 与 Solver 都不可写），
+    所以这是一个需要人来定的决定，不是演化能解决的。
+
+    这条探针的作用就是在花费一代之前把「重分配无用」说出来。
+    """
+    probes = []
+    if not scaled_results_path or not os.path.exists(scaled_results_path):
+        return probes
+    if not search_budget_graph_op or search_budget_graph_op <= 0:
+        probes.append(Probe(
+            "budget_sufficient_for_productive_ground",
+            "搜索预算够完成一次有效的 Ground",
+            {"note": "未提供 --search-budget-graph-op，无法判定"},
+            holds=None, source="需要搜索预算额度"))
+        return probes
+    with open(scaled_results_path, encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(
+            (line for line in f if not line.startswith("#")), delimiter="\t")
+            if r.get("status") == "ok"]
+    needed = [float(r.get("spent_graph_op") or 0.0) for r in rows]
+    if not needed:
+        return probes
+    lo, hi = min(needed), max(needed)
+    ok = search_budget_graph_op >= lo
+    probes.append(Probe(
+        "budget_sufficient_for_productive_ground",
+        "搜索预算 ≥ 放大实验中**最便宜**的那个有效案所需的 graph_op",
+        {"search_budget_graph_op": search_budget_graph_op,
+         "needed_min": round(lo, 1), "needed_max": round(hi, 1),
+         "needed_median": round(sorted(needed)[len(needed) // 2], 1),
+         "shortfall_factor": round(lo / search_budget_graph_op, 2)
+         if search_budget_graph_op else None},
+        holds=ok,
+        if_true="预算够跑完至少一次有效 Ground，因此**重新分配**预算"
+                "（分阶段配额、单次 Ground 上限、模板间切分）是可行的改法类别。",
+        if_false="**预算总额不足以完成任何一次有效 Ground**"
+                 f"（需要 ≥{lo:.0f}，实际只有 {search_budget_graph_op:.0f}，"
+                 f"差 {lo / search_budget_graph_op:.1f} 倍）。"
+                 "因此**任何**分配策略都救不回这些案——第 3 代实测："
+                 "按「剩余额度 / 尚未尝试模板数」设单次上限后，"
+                 "原 10 个零链案一个都没救回，反而弄坏 5 个原本正常的案"
+                 "（零链 10 → 15，两代 spent_graph_op 合计逐位相同）。"
+                 "**不要再提重分配类的改动。** 预算额度属 Instance 声明"
+                 "（Improver 与 Solver 都不可写），提额度是人的决定；"
+                 "在额度不变的前提下，可改的方向是那些**不需要**跑完"
+                 "整次 Ground 的策略，或转向别的短板。",
+        source=f"{scaled_results_path} 的 spent_graph_op + 搜索预算额度"))
+    return probes
+
+
 def runtime_probes(results_path):
     with open(results_path, encoding="utf-8") as f:
         rows = list(csv.DictReader(
@@ -483,14 +669,29 @@ def runtime_probes(results_path):
     return probes
 
 
-def all_probes(cases_path, guidance_path, results_path=None):
-    """数据集探针 + 运行期探针，按 id 去重（运行期覆盖数据集侧的占位）。"""
+def all_probes(cases_path, guidance_path, results_path=None,
+               budget_scaled_path=None, search_budget_graph_op=None):
+    """数据集探针 + API 能力探针 + 运行期探针，按 id 去重。
+
+    顺序有意义：后面的覆盖前面的同名 id（运行期的值比数据集侧的占位更权威）。
+    """
     out = {}
     for p in dataset_probes(cases_path, guidance_path):
         out[p.id] = p
+    for p in api_capability_probes():
+        out[p.id] = p
+    zero_cases = None
     if results_path and os.path.exists(results_path):
         for p in runtime_probes(results_path):
             out[p.id] = p   # 运行期的值更权威
+        zero_cases = out.get("has_zero_chain_cases")
+        zero_cases = (zero_cases.value.get("zero_chain_cases")
+                      if zero_cases else None)
+    for p in budget_scaling_probes(budget_scaled_path, zero_cases):
+        out[p.id] = p
+    for p in budget_sufficiency_probes(budget_scaled_path,
+                                       search_budget_graph_op):
+        out[p.id] = p
     return list(out.values())
 
 
@@ -545,9 +746,16 @@ if __name__ == "__main__":
     ap.add_argument("--cases", required=True)
     ap.add_argument("--guidance", required=True)
     ap.add_argument("--results", default="")
+    ap.add_argument("--budget-scaled-results", default="",
+                    help="零链案在放大预算下重跑的结果 TSV")
+    ap.add_argument("--search-budget-graph-op", type=float, default=0.0,
+                    help="kGraphOp 的**搜索**预算额度（= limit × (1 − B_s 比例)）。"
+                         "给了才能判定「重分配预算」这类改法可不可行")
     ap.add_argument("--json", default="", help="把探针结果写到此路径")
     args = ap.parse_args()
-    ps = all_probes(args.cases, args.guidance, args.results or None)
+    ps = all_probes(args.cases, args.guidance, args.results or None,
+                    args.budget_scaled_results or None,
+                    args.search_budget_graph_op or None)
     print(format_for_prompt(ps))
     n_true = sum(1 for p in ps if p.holds is True)
     n_false = sum(1 for p in ps if p.holds is False)

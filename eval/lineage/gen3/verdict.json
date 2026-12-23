@@ -1,0 +1,90 @@
+{
+ "verdict": "reject",
+ "reason": "aggregate_not_better",
+ "is_no_op": false,
+ "parent_aggregate": {
+  "path_f1": 0.37450980392156863,
+  "entity_coverage": 0.5147060588235294,
+  "cost": 219.07843137254903,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.3254901960784314,
+  "entity_coverage": 0.44934654901960785,
+  "cost": 218.68627450980392,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": -0.04902,
+  "entity_coverage": -0.06536,
+  "cost": -0.392
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 5,
+  "ties": 46,
+  "win_cases": [],
+  "loss_cases": [
+   "67",
+   "343",
+   "398",
+   "426",
+   "431"
+  ]
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {
+  "anchors_certified": 5,
+  "certified_target_coverage": 5,
+  "chains": 5,
+  "claims": 5,
+  "entity_coverage": 5,
+  "fitness_cost": 5,
+  "fitness_entity_coverage": 5,
+  "fitness_path_f1": 5,
+  "path_f1": 5,
+  "path_precision": 5,
+  "path_recall": 5,
+  "reserve_certificate": 5,
+  "reserve_predicate_eval": 5,
+  "slot_matched": 5,
+  "slots_matched": 5,
+  "spent_certificate": 5,
+  "spent_predicate_eval": 5
+ },
+ "text_fields_differing": {
+  "answer_text_len": 6
+ },
+ "substantive_fields_compared": 38,
+ "mechanism": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "zero_chain_cases_exhaust_budget",
+    "expected": false,
+    "actual": true,
+    "value": {
+     "zero_chain_cases": 15,
+     "of_which_exhausted": 15
+    },
+    "ok": false,
+    "note": ""
+   },
+   {
+    "id": "budget_binds",
+    "expected": true,
+    "actual": true,
+    "value": {
+     "exhausted": 37,
+     "scorable": 51,
+     "fraction": 0.7255
+    },
+    "ok": true,
+    "note": ""
+   }
+  ],
+  "issue_id": "per-template-ground-budget-cap"
+ }
+}

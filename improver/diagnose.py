@@ -286,6 +286,15 @@ def rule_diagnosis(stats, samples):
                 f"precision 从 {prec:.4f} 抬向 recall 的量级（{rec:.4f}），"
                 f"由于主键 path_f1 是两者的调和平均、对短板敏感，"
                 f"f1 预期显著上升；同时链数与 graph_op 下降，cost 键也改善。"),
+            "non_no_op_argument": (
+                f"区分键是「链是否已有一条同 head 三元组的代表」，"
+                f"它在同一 anchor 的多条链之间**必然**取值不同"
+                f"（实测每案平均 {chains_per_case:.1f} 条链、最多 "
+                f"{stats['chains_max']} 条，而 head 三元组由 "
+                f"observation.facts 唯一确定、全案相同）。"
+                f"因此保留第一条、跳过其余，会把 chains 从 "
+                f"{stats['chains_total']} 降到约等于可评分案数，"
+                f"这个可观测量必然改变。"),
         })
 
     # 2. 预算错配：大量案耗尽预算但 recall 仍低
@@ -308,14 +317,27 @@ def rule_diagnosis(stats, samples):
                 "预算被平摊到所有模板与所有 grounding 上，没有优先级；"
                 "先跑的模板吃光额度，后面的模板根本没机会 Ground。"),
             "proposed_change": (
-                "给模板或 grounding 定一个**不依赖 golden** 的优先级"
-                "（例如按 schema 里的关系频次、或按已认证链的数量做递减探索），"
-                "并在预算接近耗尽时提前收敛而不是继续平摊。"),
+                "**不要**提议「按关系频次排序模板」：SchemaView 只暴露 "
+                "edge_types() 与全局 edge_count()，没有按关系的计数，"
+                "该键在运行期无从计算（见前提 schema_exposes_per_relation_counts）。"
+                "也不要提议任何依赖「模板彼此可区分」的排序——本数据集上 "
+                "16 个模板的 head 全同、前件关系与 observation.facts 的标签"
+                "交集为空，多数静态键都会恒定（第 2 代就是这么变成 no-op 的）。"
+                "改走**不依赖区分键**的机制：给单次 Ground 设扩展上限、"
+                "按模板分阶段配额（例如每个模板最多用剩余额度的 1/k，"
+                "k 为尚未尝试的模板数）、或在预算接近耗尽时为尚未尝试的模板"
+                "保留余量。三者都只依赖计数与余额，不依赖模板之间的差异。"),
             "must_not_change": [
                 "不得改预算额度（那是 Instance 声明，Improver 与 Solver 都不可写）",
                 "不得用 golden 信息排序（Gate A 会拒，且那是作弊）",
             ],
             "expected_effect": "同样的预算下 recall 上升。",
+            "non_no_op_argument": (
+                "分阶段配额只依赖「剩余额度」与「尚未尝试的模板数」这两个"
+                "运行期可得的量，不依赖模板之间是否可区分，因此键**不会恒定**。"
+                f"可观测量：零链案数（当前 {stats['cases_with_zero_chains']} 案）"
+                "应下降、单次 Ground 的 spent_graph_op 上界应变小、"
+                "每案实际被 Ground 的模板数应上升。"),
         })
 
     # 3. 零链案：跑了但什么都没产出
@@ -341,6 +363,9 @@ def rule_diagnosis(stats, samples):
                 "考虑放宽模板的 var_types（这属提议侧，需在 Solver 里过滤）。"),
             "must_not_change": ["不得伪造 grounding 或绕过 Ground 直接申请证书"],
             "expected_effect": "零链案数下降，entity_coverage 上升。",
+            "non_no_op_argument": (
+                f"可观测量是零链案数（当前 {stats['cases_with_zero_chains']}）"
+                "与 spent_certificate；只要成因被正确识别，两者必然改变。"),
         })
 
     # 4. 逐槽命中不均：某一槽系统性不中
@@ -368,6 +393,9 @@ def rule_diagnosis(stats, samples):
                         "（多跳组装或换前件关系），而不是继续加宽单跳探索。"),
                     "must_not_change": ["不得读 golden 来决定绑哪个顶点"],
                     "expected_effect": "弱槽命中率上升，entity_coverage 上升。",
+                    "non_no_op_argument": (
+                        "可观测量是 per_slot_hit_rate 里弱槽的命中率；"
+                        "补上能到达该槽的路径必然改变它。"),
                 })
 
     # 5. K2 违规
@@ -383,6 +411,7 @@ def rule_diagnosis(stats, samples):
             "proposed_change": "先修合规性，再谈分数：K2 不过的案直接不可评分。",
             "must_not_change": ["不得靠少注册 claim 来绕过检查"],
             "expected_effect": "K2 通过率回到 100%。",
+            "non_no_op_argument": "可观测量是 k2_violations 与 k2_pass。",
         })
 
     if not issues:
@@ -396,6 +425,7 @@ def rule_diagnosis(stats, samples):
             "proposed_change": "原样保留，或换一个正交的方向（如多跳组装）。",
             "must_not_change": [],
             "expected_effect": "无。",
+            "non_no_op_argument": "不适用（本 issue 声称无可改进）。",
         }
     issues.sort(key=lambda x: x["priority"])
     return issues[0]
@@ -466,6 +496,7 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
     {{"id": "从 <premises> 的 id 里选", "expected_holds": true 或 false,
       "why": "为什么你的改动会让这条前提翻转"}}
   ],
+  "non_no_op_argument": "为什么这个改动**一定会改变行为**，以及哪个可观测的量会随之不同",
   "proposed_change": "一处、且只有一处改动。同时改多处会让归因失效",
   "must_not_change": ["这一条改动不得触碰的东西"],
   "expected_effect": "预期哪个指标往哪个方向变，量级多少"
@@ -475,6 +506,19 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
 它会被程序逐条核对：任何一条被选中却实测「❌ 不成立」的前提，
 都会让这条 issue 被驳回并重试。留空表示你认为因果假设不依赖任何可核对的前提
 ——那会被记为 unverifiable，同样不采纳。
+
+`non_no_op_argument` 是必填项，它针对的是一类具体的失败：**改法依赖某个
+区分键，而那个键在待区分的对象上恒定**。第 2 代就栽在这里——它提议
+「按 head 标签与前件标签对 observation.facts 的匹配度排序模板」，
+但 16 个模板的 head 全是同一个谓词（`all_templates_share_head` 成立），
+而它们的前件关系与 observation.facts 里唯一出现的关系交集为空，
+于是排序键的两个分量都是常数，稳定排序保持原序，整代是 no-op。
+所以：如果你的改动涉及**排序、过滤、去重、择一**，必须说明
+(a) 区分键是什么，(b) 它在哪两个对象上取不同的值、依据是哪条前提或哪个观测量。
+说不出来就是 no-op。
+另外注意 `<premises>` 里的 `schema_exposes_per_relation_counts`：
+它若为 ❌，说明 Solver 拿不到按关系的边频次，任何「按频次排序」的改法
+都无从计算，不要提。
 
 `expected_premise_changes` 是**后置条件**：你的改动若真的生效，
 哪几条前提应当翻转。它与 depends_on_premises 的分工是——
@@ -536,7 +580,11 @@ def extract_json(text):
 
 
 REQUIRED_ISSUE_KEYS = ("id", "symptom", "hypothesized_cause",
-                       "proposed_change", "expected_effect")
+                       "proposed_change", "expected_effect",
+                       # non_no_op_argument 是第 2 代 no-op 之后加的必填项：
+                       # 它强制诊断器说明「区分键为什么会变」，
+                       # 而这正是第 2 代答不出来的那个问题。
+                       "non_no_op_argument")
 # depends_on_premises 单独校验（它是列表且要拿去核对），不在字符串键里
 
 
@@ -584,6 +632,12 @@ def main():
     ap.add_argument("--cases", required=True, help="case IR，供前提探针使用")
     ap.add_argument("--guidance", required=True,
                     help="guidance 缓存，供前提探针使用")
+    ap.add_argument("--search-budget-graph-op", type=float, default=0.0,
+                    help="kGraphOp 的搜索预算额度（limit × (1 − B_s 比例)）")
+    ap.add_argument("--budget-scaled-results", default="",
+                    help="把零链案在放大预算下重跑的结果 TSV。给了才能判定"
+                         "零链案的成因是「预算饿死」还是「没有可用模板」——"
+                         "只看原预算下的输出分不出这两者")
     ap.add_argument("--out", required=True)
     ap.add_argument("--offline", action="store_true",
                     help="用规则诊断，不调 LLM（确定性、可测、不花额度）")
@@ -604,7 +658,10 @@ def main():
         src = f.read()
 
     # 前提探针：把可判定的命题交给程序判定，不依赖模型自觉。
-    probe_list = premise_lib.all_probes(args.cases, args.guidance, args.results)
+    probe_list = premise_lib.all_probes(
+        args.cases, args.guidance, args.results,
+        args.budget_scaled_results or None,
+        args.search_budget_graph_op or None)
     premise_text = premise_lib.format_for_prompt(probe_list)
     n_hold = sum(1 for p in probe_list if p.holds is True)
     n_ref = sum(1 for p in probe_list if p.holds is False)

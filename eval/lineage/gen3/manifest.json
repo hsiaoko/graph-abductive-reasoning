@@ -1,0 +1,24 @@
+{
+ "gen": 3,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen3/solver.cc",
+ "so_path": "/tmp/gen3/solver.so",
+ "content_hash": "4e9bf8550a12dc52",
+ "declared_version": "gen3-v1",
+ "diagnosis": "诊断：零链案全部 `spent_graph_op == 270` 且 `budget_exhausted == 1`，说明预算在一个模板的 `Ground` 上被一次性烧尽，后续模板根本没被 Ground。\n上一代的模板循环里 `Ground(motif)` 没有任何单次扩展上限，也没有在模板间切分预算，第一个模板就能吃掉全部 search_budget。\n因此排在后面的可用模板永远轮不到，产出 0 条链；而放大预算后同批案能出链，佐证模板确实存在。\n改动：在 `Ground` 之前按「剩余 graph_op 预算 / 尚未尝试的模板数」设一个单次 cap，并在 cap 内截断本次 Ground 的 application 处理；其余逻辑（绑定、去重、Certify、Assemble、claim 合成）保持不变。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen3/solver.so /tmp/gen3/solver.cc",
+ "diagnosis_path": "eval/lineage/gen1_llm_v2/diagnosis_v2.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 41065,
+ "cache_key": "gen3-4e9bf8550a12dc52"
+}

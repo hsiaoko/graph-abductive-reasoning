@@ -425,6 +425,87 @@ def main():
                            for e in epc),
                        f"规则 {rid} 的 expected_holds 都是布尔值")
 
+        # --- 16. API 能力探针与预算充足性探针 ----------------------------
+        #
+        # 这两条都是「改法可不可行」的前提，缺了它们诊断器会提议
+        # 在运行期无从计算、或总额根本不够的改动——第 2 代与第 3 代
+        # 各栽在一个上面。
+        api_probes = {p.id: p for p in pm.api_capability_probes()}
+        expect("schema_exposes_per_relation_counts" in api_probes,
+               "有 SchemaView 能力探针")
+        sp = api_probes["schema_exposes_per_relation_counts"]
+        expect(sp.holds is False,
+               "SchemaView **不**暴露按关系的边频次（实测只有 edge_types 与全局 "
+               "edge_count），因此「按关系频次排序模板」在运行期无从计算")
+        expect("edge_types" in sp.value["accessors"] and
+               "edge_count" in sp.value["accessors"],
+               f"探针确实扫到了 SchemaView 的方法：{sp.value['accessors']}")
+        expect("no-op" in sp.if_false or "无从计算" in sp.if_false,
+               "if_false 明确说出这类改法会是 no-op，而不只是报一个 False")
+
+        scaled = os.path.join(ROOT, "eval", "lineage", "gen1_llm_v2",
+                              "zero_chain_budget_scaled.tsv")
+        if os.path.exists(scaled):
+            # 预算 270，而放大实验测出单个有效案需要 2277–5471
+            bp = {p.id: p for p in
+                  pm.budget_sufficiency_probes(scaled, 270.0)}
+            b = bp.get("budget_sufficient_for_productive_ground")
+            expect(b is not None and b.holds is False,
+                   "预算 270 < 所需 2277 → 判「不足以完成一次有效 Ground」")
+            expect(b.value["shortfall_factor"] > 5.0,
+                   f"缺口倍数被算出来（{b.value['shortfall_factor']}×）")
+            expect("不要再提重分配" in b.if_false,
+                   "if_false 明确禁止再提重分配类改动（第 3 代实测无效）")
+            expect("Instance 声明" in b.if_false,
+                   "if_false 指出预算额度属 Instance 声明、提额度是人的决定")
+
+            # 预算充足时应判可行
+            bp2 = {p.id: p for p in
+                   pm.budget_sufficiency_probes(scaled, 10000.0)}
+            expect(bp2["budget_sufficient_for_productive_ground"].holds is True,
+                   "预算 10000 ≥ 所需 2277 → 判重分配可行")
+
+            # 未给预算额度 → 无从判定，不猜
+            bp3 = {p.id: p for p in
+                   pm.budget_sufficiency_probes(scaled, None)}
+            expect(bp3["budget_sufficient_for_productive_ground"].holds is None,
+                   "未提供预算额度时判 None（无从判定），不默认成立")
+            # 未给放大实验结果 → 整条探针不产出，而不是报一个假的 holds
+            expect(pm.budget_sufficiency_probes("/nonexistent", 270.0) == [],
+                   "缺放大实验结果时不产出该探针（不编一个结论）")
+
+            # 预算充足性探针要进 all_probes
+            allp = {p.id: p for p in pm.all_probes(cases, guid, g1res,
+                                                   scaled, 270.0)}
+            expect("budget_sufficient_for_productive_ground" in allp and
+                   "schema_exposes_per_relation_counts" in allp and
+                   "zero_chain_cases_recover_with_budget" in allp,
+                   "三条新探针都在 all_probes 的输出里")
+            expect(len(allp) >= 19, f"探针总数 {len(allp)}（应 ≥19）")
+        else:
+            print("  SKIP  缺放大预算的重跑结果，跳过预算充足性探针测试")
+
+        # --- 17. non_no_op_argument 是必填项 -----------------------------
+        expect("non_no_op_argument" in dg.REQUIRED_ISSUE_KEYS,
+               "non_no_op_argument 在 REQUIRED_ISSUE_KEYS 里（第 2 代 no-op 之后加的）")
+        bad_issue = {"id": "x", "symptom": "s", "hypothesized_cause": "c",
+                     "proposed_change": "p", "expected_effect": "e",
+                     "evidence": {}, "must_not_change": [],
+                     "depends_on_premises": ["budget_binds"],
+                     "expected_premise_changes": [
+                         {"id": "budget_binds", "expected_holds": True}]}
+        expect(any("non_no_op_argument" in x for x in dg.validate_issue(bad_issue)),
+               "缺 non_no_op_argument 的 issue 被判不合格")
+        bad_issue["non_no_op_argument"] = "键在对象间取值不同"
+        expect(dg.validate_issue(bad_issue) == [],
+               "补齐后合格")
+        # 每条规则的 issue 都必须带 non_no_op_argument
+        if os.path.exists(g1res):
+            for rid in ("over-generation", "budget-misallocation",
+                        "zero-yield-cases", "k2-violation", "no-issue-found"):
+                expect(rid in dg.RULE_EXPECTED_CHANGES,
+                       f"规则 {rid} 有后置条件登记")
+
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
     print(f"（{g_checks} 项断言，失败 {g_failures} 项）")

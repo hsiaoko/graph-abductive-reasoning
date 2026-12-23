@@ -1,0 +1,164 @@
+{
+ "generation": 3,
+ "arm": "gen3",
+ "parent": "gen1_llm_v2",
+ "diagnoser": "LLM 诊断器 + 前提探针（19 条，含预算放大实验与 API 能力探针）",
+ "diagnosis_id": "per-template-ground-budget-cap",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_declared_premises": [
+  "budget_binds",
+  "zero_chain_cases_exhaust_budget",
+  "zero_chain_cases_recover_with_budget",
+  "has_zero_chain_cases",
+  "no_guidance_fallback"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "budget_binds",
+   "zero_chain_cases_exhaust_budget",
+   "zero_chain_cases_recover_with_budget",
+   "has_zero_chain_cases",
+   "no_guidance_fallback"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "zero_chain_cases_exhaust_budget",
+   "expected_holds": false,
+   "why": "给单次 Ground 设扩展上限后，预算不再被第一个模板一次性烧光，零链案里至少有一部分能在预算内走到后面的模板并产出链，因此『零链案全部耗尽预算』不再成立（零链案数下降，且剩余零链案的 exhausted 比例下降）。"
+  },
+  {
+   "id": "budget_binds",
+   "expected_holds": true,
+   "why": "总预算额度不变，只是切分方式变了；耗尽案数会从 37 下降但不会归零，预算仍然是真实约束。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是『模板在 rules 中的序号』与『该模板单次 Ground 已消耗的 graph_op』，两者都不是常数：rules 有 16 个模板（all_templates_share_head 只说明 head 相同，不说明模板相同），且实测零链案的 270 个 graph_op 全部落在靠前的模板上、后续模板消耗为 0。改动把『第一个模板吃满全部预算』变成『每个模板最多吃 cap』，因此后续模板第一次获得非零的 Ground 机会——可观测差异是 spent_graph_op 在模板间的分布从单峰变为多峰，且 chains_total 从 41 上升、cases_with_zero_chains 从 10 下降。这不依赖任何按关系频次的访问器（schema_exposes_per_relation_counts 为 ❌，本改动不碰它）。",
+ "cache_key": "gen3-4e9bf8550a12dc52",
+ "declared_version": "gen3-v1",
+ "content_hash": "4e9bf8550a12dc52",
+ "source_lines": 206,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.32549,
+  "cov": 0.449347,
+  "prec": 0.352941,
+  "rec": 0.307189,
+  "cost": 218.686,
+  "chains": 36,
+  "zero_chain_cases": 15,
+  "budget_exhausted": 37,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 300"
+ },
+ "stability_check_other_seed": {
+  "seed": 11,
+  "note": "不参与选择，只报稳定性；用它做选择就是另一种 val 过拟合",
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "delta": {
+   "path_f1": -0.016364,
+   "entity_coverage": -0.021212,
+   "cost": -0.145
+  },
+  "paired_wlt": [
+   0,
+   2,
+   53
+  ]
+ },
+ "verdict": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "is_no_op": false,
+  "delta": {
+   "path_f1": -0.04902,
+   "entity_coverage": -0.06536,
+   "cost": -0.392
+  }
+ },
+ "paired_wlt": [
+  0,
+  5,
+  46
+ ],
+ "substantive_fields_differing": {
+  "anchors_certified": 5,
+  "certified_target_coverage": 5,
+  "chains": 5,
+  "claims": 5,
+  "entity_coverage": 5,
+  "fitness_cost": 5,
+  "fitness_entity_coverage": 5,
+  "fitness_path_f1": 5,
+  "path_f1": 5,
+  "path_precision": 5,
+  "path_recall": 5,
+  "reserve_certificate": 5,
+  "reserve_predicate_eval": 5,
+  "slot_matched": 5,
+  "slots_matched": 5,
+  "spent_certificate": 5,
+  "spent_predicate_eval": 5
+ },
+ "mechanism_check": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "zero_chain_cases_exhaust_budget",
+    "expected": false,
+    "actual": true,
+    "value": {
+     "zero_chain_cases": 15,
+     "of_which_exhausted": 15
+    },
+    "ok": false,
+    "note": ""
+   },
+   {
+    "id": "budget_binds",
+    "expected": true,
+    "actual": true,
+    "value": {
+     "exhausted": 37,
+     "scorable": 51,
+     "fraction": 0.7255
+    },
+    "ok": true,
+    "note": ""
+   }
+  ],
+  "issue_id": "per-template-ground-budget-cap"
+ },
+ "analysis": {
+  "not_a_no_op": "行为确实变了（Δf1 −0.0490，配对 W=0 L=5 T=46），与第 2 代不同。",
+  "what_happened": {
+   "zero_chain_cases": "10 → **15**（一个都没救回来，反而弄坏 5 个）",
+   "broken_cases": [
+    67,
+    343,
+    398,
+    426,
+    431
+   ],
+   "broken_detail": "这 5 案原本各 1 条链、f1 0.5000，改后 0 条链、f1 0.0000",
+   "spent_graph_op_total": "两代逐位相同（10609）——预算本来就被花光，改的只是花在谁身上"
+  },
+  "root_cause": "诊断的因果假设是对的（预算饿死，已由放大 370 倍的实验证实），但提议的**改法类别不可行**：搜索预算是 300 × (1 − 0.1) = 270，而放大实验测出单个有效案需要 2277–5471 graph_op，缺口 8.43 倍。把 270 分给 16 个模板每个约 17，远低于任何一次有效 Ground 所需，于是连原本能出结果的模板也被 cap 截断——这就是那 5 个被弄坏的案。",
+  "conclusion": "在预算额度不变的前提下，**任何**重分配策略都救不回零链案。预算额度属 Instance 声明（Improver 与 Solver 都不可写），提额度是人的决定，不是演化能解决的。",
+  "probe_added": "budget_sufficient_for_productive_ground：比较搜索预算与放大实验测出的最小需求量。本例 holds=False、缺口 8.43 倍，if_false 明确写「不要再提重分配类的改动」。这条探针若在 gen3 之前存在，就能在花费一代之前拦下它。",
+  "also_added": "schema_exposes_per_relation_counts：静态扫 solver_api.h 的 SchemaView 声明。实测只有 edge_types() 与全局 edge_count()，**没有**按关系的计数，所以「按关系频次排序模板」在运行期无从计算——这是第 2 代 no-op 的另一半原因（另一半是排序键恒定）。用静态扫描而不是写死布尔值，这样将来扩了 SchemaView 探针会自动翻转；写死常量的探针是谎言的温床，它带着「已核对」的可信度。"
+ }
+}
