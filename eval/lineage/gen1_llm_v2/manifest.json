@@ -1,0 +1,24 @@
+{
+ "gen": 1,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen1_llmv2/solver.cc",
+ "so_path": "/tmp/gen1_llmv2/solver.so",
+ "content_hash": "25f67a1c4b8d00e2",
+ "declared_version": "gen1-v1",
+ "diagnosis": "诊断：Run() 对每个 `kLocallyChecked` 的 application 都无条件 Certify→Assemble→push_back，没有任何按 head 三元组去重或数量上限；由于 16 个模板的 head 谓词相同，同一 anchor 下同一 head 三元组被重复认证成十几到几十条链（case 67/426 各 32 条，precision 0.0303），直接稀释 precision。\n修复：在 application 循环内、调用 `api.Certify` 之前，用 head 谓词 label + grounding 下 `var_src`/`var_dst` 绑定值组成 key，已认证过的 key 直接跳过（不申请证书、不组装、不追加 claim）。\n其余逻辑（head 绑定、叶前提、预算检查、Finalize 契约、空答案路径）保持不变。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen1_llmv2/solver.so /tmp/gen1_llmv2/solver.cc",
+ "diagnosis_path": "eval/lineage/gen0/diagnosis_premise_checked.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 40326,
+ "cache_key": "gen1-25f67a1c4b8d00e2"
+}

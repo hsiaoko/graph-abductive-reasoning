@@ -44,6 +44,9 @@ import sys
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import premises as premise_lib  # noqa: E402  同目录模块
+
 csv.field_size_limit(10**9)
 
 DEFAULT_MODEL = os.environ.get("DIAG_MODEL", "deepseek-chat")
@@ -186,6 +189,21 @@ def failure_samples(rows, limit=MAX_FAILURE_SAMPLES):
 # 它是 precision 与 recall 的调和平均，因此**两端都有杠杆**；
 # 但实测第 0 代 precision 0.1418 / recall 0.4804，precision 是短板，
 # 抬它的边际收益更大（调和平均对短板敏感）。
+# 规则版各 issue 依赖的前提。规则也要声明依赖并接受同一条核对，
+# 否则「前提校验」只约束 LLM 臂，两个臂的严格程度就不一致，
+# 而对照实验的结论会被这个不对称污染。
+RULE_PREMISE_DEPS = {
+    "over-generation": ["multiple_chains_per_target", "all_templates_share_head",
+                        "precision_is_the_short_side"],
+    "budget-misallocation": ["budget_binds", "zero_chain_cases_exhaust_budget"],
+    "zero-yield-cases": ["template_var_types_unconstrained",
+                         "zero_chain_cases_exhaust_budget"],
+    "slot-imbalance": [],
+    "k2-violation": ["k2_all_pass"],
+    "no-issue-found": [],
+}
+
+
 def rule_diagnosis(stats, samples):
     issues = []
 
@@ -374,6 +392,24 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
 字典序 **path_f1 → entity_coverage → cost**（f1 是 precision 与 recall 的
 调和平均；cost 越小越好）。K2 是 pass/fail 门槛，不过则该案不可评分。
 
+## 已由程序核对过的前提（**这是本 prompt 里最硬的一段**）
+下面每条都是从数据集与上一代评测结果**直接算出来**的命题，不是推测。
+每条都写明「若成立意味着什么」，其中很多条的作用正是**排除某些解释**。
+
+<premises>
+{premises}
+</premises>
+
+**硬性要求**：你的 `hypothesized_cause` 不得与上面任何一条「✅ 成立」的含义相冲突。
+若你想假设某个代码分支会触发，先在上面找它是否被标为不可达；
+标了不可达就是不可达——那是从 300 个案例的数据里数出来的，不是猜的。
+
+上一代曾经出过一次这样的错误，代价是一整代：诊断假设
+「head 绑定失败 → 退回兜底绑定 → Ground 空转烧预算」，
+而 `obs_fact_label_equals_goal` 与 `single_anchor_per_case` 两条前提
+已经证明绑定从不失败、且每案只有 1 个 anchor（循环换序因此是 no-op）。
+那一代编译过、闸门全过、K2 全过，而 38 个实质字段与父代逐位相同。
+
 ## 上一代的统计（全部由 Kernel 算出，不含 golden 内容）
 <stats>
 {stats}
@@ -396,10 +432,16 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
   "symptom": "用上面的数字说明现象，必须引用具体数值",
   "evidence": {{"键": "从 stats/samples 里取的值"}},
   "hypothesized_cause": "机制层面的原因，指向源码里的具体位置",
+  "depends_on_premises": ["从 <premises> 的 id 里选，列出你的因果假设所依赖的前提"],
   "proposed_change": "一处、且只有一处改动。同时改多处会让归因失效",
   "must_not_change": ["这一条改动不得触碰的东西"],
   "expected_effect": "预期哪个指标往哪个方向变，量级多少"
 }}
+
+`depends_on_premises` 是**从给定清单里选**，不是自己发明。
+它会被程序逐条核对：任何一条被选中却实测「❌ 不成立」的前提，
+都会让这条 issue 被驳回并重试。留空表示你认为因果假设不依赖任何可核对的前提
+——那会被记为 unverifiable，同样不采纳。
 
 要求：
 - symptom 必须引用具体数值，不得写「表现不佳」这类无法核对的话。
@@ -446,6 +488,7 @@ def extract_json(text):
 
 REQUIRED_ISSUE_KEYS = ("id", "symptom", "hypothesized_cause",
                        "proposed_change", "expected_effect")
+# depends_on_premises 单独校验（它是列表且要拿去核对），不在字符串键里
 
 
 def validate_issue(issue):
@@ -464,6 +507,12 @@ def validate_issue(issue):
     for k in ("evidence", "must_not_change"):
         if k not in issue:
             problems.append(f"缺 {k}")
+    dep = issue.get("depends_on_premises")
+    if not isinstance(dep, list) or not dep:
+        problems.append("depends_on_premises 缺失或为空（留空即 unverifiable，"
+                        "无法核对的因果假设不采纳）")
+    elif not all(isinstance(x, str) and x for x in dep):
+        problems.append("depends_on_premises 必须是非空字符串列表")
     return problems
 
 
@@ -471,6 +520,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", required=True)
     ap.add_argument("--src", required=True)
+    ap.add_argument("--cases", required=True, help="case IR，供前提探针使用")
+    ap.add_argument("--guidance", required=True,
+                    help="guidance 缓存，供前提探针使用")
     ap.add_argument("--out", required=True)
     ap.add_argument("--offline", action="store_true",
                     help="用规则诊断，不调 LLM（确定性、可测、不花额度）")
@@ -490,18 +542,30 @@ def main():
     with open(args.src, encoding="utf-8") as f:
         src = f.read()
 
+    # 前提探针：把可判定的命题交给程序判定，不依赖模型自觉。
+    probe_list = premise_lib.all_probes(args.cases, args.guidance, args.results)
+    premise_text = premise_lib.format_for_prompt(probe_list)
+    n_hold = sum(1 for p in probe_list if p.holds is True)
+    n_ref = sum(1 for p in probe_list if p.holds is False)
+    print(f"前提探针：{len(probe_list)} 条（成立 {n_hold}、不成立 {n_ref}、"
+          f"事实 {len(probe_list) - n_hold - n_ref}）", file=sys.stderr)
+
     out = {
         "source": "rules" if args.offline else f"llm:{args.model}",
         "stats": stats,
         "failure_samples": samples,
+        "premises": [p.to_dict() for p in probe_list],
         "issue": None,
         "attempts": 0,
         "parse_errors": [],
+        "premise_refutations": [],
     }
 
     if args.offline:
         out["issue"] = rule_diagnosis(stats, samples)
         out["attempts"] = 1
+        out["issue"].setdefault("depends_on_premises",
+                                RULE_PREMISE_DEPS.get(out["issue"]["id"], []))
     else:
         api_key = (os.environ.get("DEEPSEEK_API_KEY")
                    or os.environ.get("DASHSCOPE_API_KEY"))
@@ -510,16 +574,21 @@ def main():
                   file=sys.stderr)
             return 2
         prompt = DIAG_PROMPT.format(
+            premises=premise_text,
             stats=json.dumps(stats, ensure_ascii=False, indent=1),
             samples=json.dumps(samples, ensure_ascii=False, indent=1),
             src=src)
         out["prompt_chars"] = len(prompt)
         raw_all = []
+        # 被证伪的前提会连同反证一起追加到 prompt 里重试。
+        # 追加而不是重问：重问会得到同样风格的猜测，
+        # 而明确告知「你上一条依赖的 X 实测不成立，含义是 Y」才有信息量。
+        extra = ""
         for attempt in range(args.retries + 1):
             out["attempts"] = attempt + 1
             try:
-                raw = call_llm(prompt, args.model, args.base_url, api_key,
-                               args.temperature)
+                raw = call_llm(prompt + extra, args.model, args.base_url,
+                               api_key, args.temperature)
             except urllib.error.HTTPError as exc:
                 msg = (f"HTTP {exc.code}: "
                        f"{exc.read().decode('utf-8', 'replace')[:300]}")
@@ -541,6 +610,41 @@ def main():
             if problems:
                 out["parse_errors"].append("结构不合格：" + "; ".join(problems))
                 print(f"结构不合格（第 {attempt + 1} 次）：{problems}",
+                      file=sys.stderr)
+                continue
+            # 前提核对：声明的前提里有实测不成立的 → 驳回重试
+            declared = issue.get("depends_on_premises") or []
+            okp, refuted, unknown, non_bool = premise_lib.refute(
+                probe_list, declared)
+            issue["premise_check"] = {
+                "declared": declared,
+                "refuted": [p.id for p in refuted],
+                "unknown_ids": unknown,
+                "non_boolean": [p.id for p in non_bool],
+                "verdict": ("pass" if okp else
+                            ("refuted" if refuted else "unknown_premise")),
+            }
+            if not okp:
+                msgs = []
+                for pr in refuted:
+                    msgs.append(f"- {pr.id}：实测**不成立**。"
+                                f"实测值 {json.dumps(pr.value, ensure_ascii=False)}。"
+                                f"含义：{pr.if_false}")
+                for u in unknown:
+                    msgs.append(f"- {u}：不在前提清单里。前提只能从 "
+                                f"<premises> 的 id 中选，不得发明。")
+                out["premise_refutations"].append(
+                    {"attempt": attempt + 1, "issue_id": issue.get("id"),
+                     "refuted": [p.id for p in refuted], "unknown": unknown})
+                extra = ("\n\n## 你上一条 issue 被驳回\n\n"
+                         f"id: {issue.get('id')}\n"
+                         f"它声明依赖的前提里有不成立或无法识别的：\n"
+                         + "\n".join(msgs)
+                         + "\n\n请重新诊断。若你认为现象仍然存在，"
+                           "必须给出一个与上述前提**不冲突**的因果假设；"
+                           "若找不到，就如实说明「无可诊断的问题」。")
+                print(f"前提被证伪（第 {attempt + 1} 次）："
+                      f"refuted={[p.id for p in refuted]} unknown={unknown}",
                       file=sys.stderr)
                 continue
             out["issue"] = issue

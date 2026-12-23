@@ -1,0 +1,76 @@
+{
+ "verdict": "accept",
+ "reason": "fitness_better",
+ "is_no_op": false,
+ "parent_aggregate": {
+  "path_f1": 0.18739370588235293,
+  "entity_coverage": 0.5800655098039216,
+  "cost": 270.94117647058823,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.37450980392156863,
+  "entity_coverage": 0.5147060588235294,
+  "cost": 219.07843137254903,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": 0.187116,
+  "entity_coverage": -0.065359,
+  "cost": -51.863
+ },
+ "paired": {
+  "n": 51,
+  "wins": 36,
+  "losses": 2,
+  "ties": 13,
+  "win_cases": [
+   "2",
+   "20",
+   "21",
+   "32",
+   "53",
+   "67",
+   "92",
+   "94",
+   "124",
+   "201",
+   "208",
+   "258",
+   "259",
+   "266",
+   "269",
+   "287",
+   "302",
+   "303",
+   "306",
+   "312"
+  ],
+  "loss_cases": [
+   "24",
+   "515"
+  ]
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {
+  "chains": 38,
+  "claims": 38,
+  "entity_coverage": 12,
+  "fitness_cost": 38,
+  "fitness_entity_coverage": 12,
+  "fitness_path_f1": 38,
+  "path_f1": 38,
+  "path_precision": 38,
+  "path_recall": 17,
+  "reserve_certificate": 38,
+  "reserve_predicate_eval": 38,
+  "slot_matched": 12,
+  "slots_matched": 12,
+  "spent_certificate": 38,
+  "spent_predicate_eval": 38
+ },
+ "text_fields_differing": {
+  "answer_text_len": 38
+ },
+ "substantive_fields_compared": 38
+}

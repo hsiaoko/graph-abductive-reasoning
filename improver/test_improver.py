@@ -268,6 +268,93 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+        # --- 12. 前提探针 ------------------------------------------------
+        pm = load("premises", os.path.join(ROOT, "improver", "premises.py"))
+        cases = os.path.join(ROOT, "data", "finreflectkg", "cases.tsv")
+        guid = os.path.join(ROOT, "eval", "baselines", "g1_offline_guidance.tsv")
+        res = os.path.join(ROOT, "eval", "lineage", "gen0", "results.tsv")
+        if os.path.exists(cases) and os.path.exists(guid):
+            ps = pm.all_probes(cases, guid, res if os.path.exists(res) else None)
+            by_id = {p.id: p for p in ps}
+            expect(len(ps) >= 12, f"探针数量充足（实得 {len(ps)}）")
+            expect(len({p.id for p in ps}) == len(ps), "探针 id 无重复")
+
+            # 这三条正是证伪 gen1_llm 那次错误诊断的前提，必须在真实数据上成立
+            for pid in ("obs_fact_label_equals_goal", "anchor_is_fact_object",
+                        "single_anchor_per_case"):
+                expect(pid in by_id and by_id[pid].holds is True,
+                       f"{pid} 在真实数据上成立（它证伪了第 1 代 LLM 臂的诊断）")
+            expect("不可达" in by_id["obs_fact_label_equals_goal"].if_true,
+                   "if_true 明确说出「绑定失败分支不可达」，"
+                   "而不只是报一个数字——诊断器需要的是排除结论")
+            expect("no-op" in by_id["single_anchor_per_case"].if_true,
+                   "if_true 明确说出循环换序是 no-op")
+
+            # **被排除案不得被算成「另一种取值」**。这是探针自己犯过两次的错：
+            # 255 个 golden 未解析的案 goal = -1、anchor 数 = 0，
+            # 若把它们计进去，P6 会报「有 2 种 goal condition」、
+            # P3 会报「有案例带多个 anchor」，并给出误导性的含义。
+            # 一条被证伪的前提喂给诊断器本身就会引发错误诊断，
+            # 而前提校验器自己出错比没有校验更糟——它带着「已核对」的可信度。
+            gv = by_id["single_goal_condition"].value
+            expect(gv["distinct_valid_goals"] == 1 and
+                   gv["cases_without_goal"] == 255,
+                   f"kInvalidSymbol(-1) 被单列而不是算成一种 goal：{gv}")
+            av = by_id["single_anchor_per_case"].value
+            expect(av == {1: 300} or av == {"1": 300},
+                   f"anchor 数分布只含参与案（实得 {av}，不得出现 0 这一档）")
+            ev = by_id["excluded_cases_fraction"].value
+            expect(ev["excluded"] == 255 and ev["participating"] == 300 and
+                   ev["total"] == 555,
+                   f"被排除案单独计数且分母口径清楚：{ev}")
+
+            # refute() 的三种结果
+            expect(pm.refute(ps, ["obs_fact_label_equals_goal"])[0] is True,
+                   "声明一条成立的前提 → 核对通过")
+            fake = [pm.Probe("fake_false", "一条假前提", {}, holds=False,
+                            if_false="它不成立")]
+            okp, refuted, unknown, nb = pm.refute(fake + ps, ["fake_false"])
+            expect(okp is False and [p.id for p in refuted] == ["fake_false"],
+                   "声明一条不成立的前提 → 核对失败并指出是哪条")
+            okp, _, unknown, _ = pm.refute(ps, ["no_such_probe"])
+            expect(okp is False and unknown == ["no_such_probe"],
+                   "声明清单里没有的 id → 判为「发明前提」，比声明错更严重")
+            okp, _, _, nb = pm.refute(ps, ["slot_count_distribution"])
+            expect(okp is True and [p.id for p in nb] == ["slot_count_distribution"],
+                   "声明一条分布类事实（holds=None）→ 不算证伪也不算支持，单独报出")
+            expect(pm.refute(ps, [])[0] is True,
+                   "声明为空时 refute 不报错（但 diagnose 的 validate_issue "
+                   "会因缺 depends_on_premises 而拒绝）")
+
+            # format_for_prompt 必须带上「意味着什么」，不能只给数字
+            text = pm.format_for_prompt(ps)
+            expect("意味着" in text and "✅ 成立" in text,
+                   "prompt 段含每条前提的含义与判定标记")
+            expect("obs_fact_label_equals_goal" in text,
+                   "prompt 段含前提 id（issue 要按 id 声明依赖）")
+        else:
+            print("  SKIP  数据集或 guidance 缓存不可用，跳过前提探针测试")
+
+        # --- 13. 规则诊断必须声明依赖的前提 ------------------------------
+        # 两个臂的严格程度必须一致，否则对照实验的结论会被不对称污染。
+        if os.path.exists(res):
+            rows = dg.load_results(res)
+            st_ = dg.build_stats(rows)
+            issue = dg.rule_diagnosis(st_, dg.failure_samples(rows))
+            deps = dg.RULE_PREMISE_DEPS.get(issue["id"])
+            expect(deps is not None and len(deps) > 0,
+                   f"规则 issue `{issue['id']}` 声明了依赖的前提：{deps}")
+            by_id2 = {p.id: p for p in ps}
+            expect(all(d in by_id2 for d in deps),
+                   "规则声明的前提 id 都真实存在于探针清单里")
+            expect(all(by_id2[d].holds is not False for d in deps),
+                   "规则 issue 依赖的前提在真实数据上都成立")
+            # 每条规则 id 都要有对应的依赖声明，漏声明会让它绕过核对
+            for rid in ("over-generation", "budget-misallocation",
+                        "zero-yield-cases", "k2-violation"):
+                expect(rid in dg.RULE_PREMISE_DEPS,
+                       f"规则 {rid} 在 RULE_PREMISE_DEPS 里有登记")
+
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
     print(f"（{g_checks} 项断言，失败 {g_failures} 项）")
