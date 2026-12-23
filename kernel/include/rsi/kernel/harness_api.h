@@ -12,6 +12,7 @@
 #ifndef RSI_KERNEL_HARNESS_API_H_
 #define RSI_KERNEL_HARNESS_API_H_
 
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -372,6 +373,52 @@ int CompareFitness(const FitnessKey& a, const FitnessKey& b) noexcept;
 // 改它等于改闸门本身，须走 §11.1 的人工审计路径。
 inline constexpr double kGateCTolerance = 0.05;
 
+// Gate C 的绝对下限：未记账墙钟低于此值时判**通过**，即使比例超过容差。
+//
+// 为什么需要它：gate_c_accounted_ratio = kernel_wall / total_wall。当 Solver
+// 极其高效、total_wall 被压到几十微秒时，计时本身的固定开销（clock 分辨率、
+// 首尾未被 AccountSolverGap 覆盖的缝隙）会占到一个可观的比例，把 ratio 拉到
+// 0.95 以下——但此时未记账的**绝对量**只有 1~2 微秒，根本没有「可藏成本」的
+// 空间。Gate C 要抓的是「Solver 把成本挪进不计费桶」，而不是「Solver 跑得太
+// 快」。没有这条下限，每一个高效 Solver 都会被误判为归因失败，恰好惩罚了
+// RSI 应当奖励的方向（2026-12-23 第 5 代实测：cost −73.7%、质量逐位不变，
+// 而 15/51 案因 total_wall 压到 ~15μs 被纯比值误判 gate_c_pass=0）。
+//
+// 与 tools/run_select.py 的 GATE_C_MIN_UNACCOUNTED_MS 是同一个量：那边是
+// 聚合口径（跨案求和后判，用于选择闸门），这边是逐案口径（写进 gate_c_pass
+// 列，用于代际比较与诊断）。改一处必须同步另一处。
+inline constexpr double kGateCMinUnaccountedMs = 1.0;
+
+// Gate C 判定结果。抽成纯函数 + 显式返回结构，是为了能**确定性地**测边界：
+// 真实运行的墙钟取决于机器负载，无法稳定落在「比例超容差但绝对未记账 < 下限」
+// 这个区间上，于是内联在 RunOnce 里的判定逻辑测不到那条下限分支——而测不到
+// 的分支等于没有（绿结果必须先证明它能变红）。
+struct GateCVerdict {
+  double accounted_ratio = 0.0;  // kernel_wall / total_wall
+  bool pass = false;
+};
+
+// 从总墙钟与被记账墙钟算出 Gate C 判定。规则见 kGateCTolerance 与
+// kGateCMinUnaccountedMs 的注释。三条判据按优先级：
+//   1. total_wall ≤ 0：分辨率不足，判不通过（「测不出来」≠「没问题」）。
+//   2. 比例在容差内：通过。
+//   3. 未记账绝对量非负且 < 下限：通过（无可藏成本）。
+// 第 3 条要求未记账**非负**：kernel_wall > total_wall（ratio > 1）说明两处
+// 时钟口径不一致，那是真错误，不能被下限救成通过。
+inline GateCVerdict EvaluateGateC(double total_wall_ms,
+                                  double kernel_wall_ms) noexcept {
+  GateCVerdict v;
+  if (total_wall_ms <= 0.0) return v;  // ratio 0, pass false
+  v.accounted_ratio = kernel_wall_ms / total_wall_ms;
+  const double unaccounted = total_wall_ms - kernel_wall_ms;
+  const bool ratio_ok =
+      std::fabs(1.0 - v.accounted_ratio) <= kGateCTolerance;
+  const bool nothing_to_hide =
+      unaccounted >= 0.0 && unaccounted < kGateCMinUnaccountedMs;
+  v.pass = ratio_ok || nothing_to_hide;
+  return v;
+}
+
 struct RunResult {
   // K2：门槛。false 时 K1 无意义（architecture.md §5：防「不推理直接猜答案」）。
   FinalizeResult contract;  // K2
@@ -404,6 +451,24 @@ struct RunResult {
   // kernel_wall_ms / total_wall_ms。账本只在 Solver 调 Kernel API 时扣费，
   // 所以 1 − 本值 就是 Solver 在 Kernel 之外烧掉、**完全不计费**的比例。
   double gate_c_accounted_ratio = 0.0;
+  // --- 「目标已达成后是否仍在花钱」---------------------------------------
+  //
+  // 首张证书发出时的搜索预算消耗快照，逐分量。
+  // has_first_certificate 为假表示整轮一张证书都没发出，快照无意义。
+  double spent_at_first_certificate[kCostComponentCount] = {0.0};
+  bool has_first_certificate = false;
+  // (Σ非wall分量 spent − Σ非wall分量 spent_at_first_certificate) / Σ spent。
+  //
+  // 即「拿到第一个成功之后又花掉的搜索预算占比」。分量组成刻意与
+  // MakeFitnessKey 的 cost 键一致（同样排除 kWall），否则两个口径会打架：
+  // cost 键说「这个个体便宜」而本比例说「它浪费」，却各按各的分量算。
+  //
+  // 高不代表一定是浪费——多 anchor、多目标的 Solver 本就该在首个成功之后
+  // 继续花钱。因此判定浪费还要看产出：见 improver/premises.py 的
+  // spends_after_goal_achieved 探针，它把「占比高」与「每案只留一条链」
+  // 两个条件合起来才判浪费。
+  double post_first_cert_spend_fraction = 0.0;
+
   // |1 − gate_c_accounted_ratio| ≤ kGateCTolerance。
   //
   // total_wall_ms 为 0（时钟分辨率不足）时判**不通过**：

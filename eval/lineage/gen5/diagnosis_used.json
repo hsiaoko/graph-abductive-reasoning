@@ -1,0 +1,748 @@
+{
+ "source": "llm:deepseek-chat",
+ "stats": {
+  "cases_total": 100,
+  "cases_scorable": 51,
+  "cases_failed": 0,
+  "cases_excluded": 49,
+  "k2_pass": 51,
+  "k2_violations": [],
+  "gate_c_pass": 51,
+  "budget_exhausted": 10,
+  "mean_entity_coverage": 0.642157,
+  "mean_path_f1": 0.470588,
+  "mean_path_precision": 0.5,
+  "mean_path_recall": 0.45098,
+  "mean_certified_target_coverage": 1.0,
+  "mean_fitness_cost": 769.549,
+  "matches_reference_path": 0,
+  "chains_total": 51,
+  "chains_mean": 1,
+  "chains_max": 1,
+  "cases_with_zero_chains": 0,
+  "chain_count_histogram": {
+   "1": 51
+  },
+  "slot_pattern_histogram": {
+   "0011": 10,
+   "011": 36,
+   "0111": 5
+  },
+  "per_slot_hit_rate": {
+   "0": {
+    "hit": 0,
+    "total": 51,
+    "rate": 0.0
+   },
+   "1": {
+    "hit": 41,
+    "total": 51,
+    "rate": 0.8039
+   },
+   "2": {
+    "hit": 51,
+    "total": 51,
+    "rate": 1.0
+   },
+   "3": {
+    "hit": 15,
+    "total": 15,
+    "rate": 1.0
+   }
+  },
+  "spent": {
+   "graph_op": 38643.0,
+   "model_call": 51.0,
+   "predicate_eval": 349.0,
+   "certificate": 51.0,
+   "invalidation": 0.0
+  },
+  "reserve_spent": {
+   "predicate_eval": 51.0,
+   "certificate": 102.0,
+   "wall_ms": 3.473
+  },
+  "wall_ms_total": 339.46,
+  "phase_wall_ms": {
+   "ground": 335.0,
+   "certify": 0.22,
+   "assemble": 0.1,
+   "finalize": 0.37,
+   "solver_side": 3.52
+  },
+  "answer_text_chars": 2487,
+  "answer_text_truncated_cases": 0
+ },
+ "failure_samples": [
+  {
+   "case_id": "399",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.500000",
+   "path_f1": "0.400000",
+   "path_precision": "0.500000",
+   "path_recall": "0.333333",
+   "slots_matched": "2",
+   "slots_total": "4",
+   "slot_matched": "0011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "2",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "67",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "92",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "343",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "398",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "426",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "431",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "501",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "538",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.666667",
+   "path_f1": "0.500000",
+   "path_precision": "0.500000",
+   "path_recall": "0.500000",
+   "slots_matched": "2",
+   "slots_total": "3",
+   "slot_matched": "011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "1",
+   "spent_graph_op": "1350.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "1358.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "20",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.750000",
+   "path_f1": "0.400000",
+   "path_precision": "0.500000",
+   "path_recall": "0.333333",
+   "slots_matched": "3",
+   "slots_total": "4",
+   "slot_matched": "0111",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "0",
+   "spent_graph_op": "46.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "68.000000",
+   "failure_reason": ""
+  },
+  {
+   "case_id": "21",
+   "status": "ok",
+   "reason": "",
+   "k2_ok": "1",
+   "k2_violations": "",
+   "entity_coverage": "0.500000",
+   "path_f1": "0.400000",
+   "path_precision": "0.500000",
+   "path_recall": "0.333333",
+   "slots_matched": "2",
+   "slots_total": "4",
+   "slot_matched": "0011",
+   "chains": "1",
+   "claims": "1",
+   "budget_exhausted": "0",
+   "spent_graph_op": "63.000000",
+   "spent_certificate": "1.000000",
+   "fitness_cost": "85.000000",
+   "failure_reason": ""
+  }
+ ],
+ "premises": [
+  {
+   "id": "obs_fact_label_equals_goal",
+   "statement": "每个案例 OBS_FACT 的边标签都等于该案的 goal condition",
+   "value": {
+    "checked": 300,
+    "mismatch": 0,
+    "unparsable": 0,
+    "cases_without_fact": 0,
+    "participating_cases": 300,
+    "excluded_cases": 255
+   },
+   "holds": true,
+   "if_true": "head 的两个变元总能从 observation.facts 绑出来，「绑定失败退回 root_var→anchor」这条分支不可达。任何以『绑定失败』为前提的诊断都不成立。",
+   "if_false": "存在标签不匹配的案，那些案上 head 绑不全、会退回兜底绑定。",
+   "source": "cases.tsv 的 GOAL / OBS_FACT 记录"
+  },
+  {
+   "id": "anchor_is_fact_object",
+   "statement": "anchor 恒等于 OBS_FACT 那条边的 **dst**（宾语），而非 src",
+   "value": {
+    "anchor_is_dst": 300,
+    "anchor_is_src": 0,
+    "checked": 300
+   },
+   "holds": true,
+   "if_true": "anchor 是 goal condition 的宾语。把 root_var（通常是 head 的主语位）绑到 anchor 是**错的**，会让类型检查刷掉全部匹配。这也意味着『anchor 与 root_var 对不上』类诊断的前提不成立。",
+   "if_false": "anchor 不总是宾语，绑定策略需要按案判断。",
+   "source": "cases.tsv 的 ANCHOR / OBS_FACT 记录"
+  },
+  {
+   "id": "single_anchor_per_case",
+   "statement": "每个案例只有 1 个 anchor",
+   "value": {
+    "1": 300
+   },
+   "holds": true,
+   "if_true": "anchor 外层循环每案只跑一轮，**把 anchor 与 rule 的循环换序不改变任何枚举结果**，此类改动是 no-op。",
+   "if_false": "有案例带多个 anchor，循环顺序会影响预算分配。",
+   "source": "cases.tsv 的 ANCHOR 记录"
+  },
+  {
+   "id": "all_templates_share_head",
+   "statement": "guidance 缓存里所有模板的 head 谓词完全相同",
+   "value": {
+    "templates": 16,
+    "distinct_heads": 1,
+    "heads": [
+     "discloses(x0,x1)×16"
+    ]
+   },
+   "holds": true,
+   "if_true": "同一 anchor 下所有链的 head 三元组**必然相同**，因此「按 head 去重」等价于「每个目标只留一条链」，它会大幅抬 precision；也意味着 head 去重与 beam_cap=1 在产出上等效（实测两者 cov 与 f1 逐 seed 相同）。",
+   "if_false": "不同模板的 head 不同，按 head 去重不会塌缩成一条链。",
+   "source": "guidance 缓存的 HEAD 记录"
+  },
+  {
+   "id": "template_var_types_unconstrained",
+   "statement": "guidance 模板的变量类型全部留空（= 不受类型约束）",
+   "value": {
+    "vars_total": 48,
+    "vars_typed": 0
+   },
+   "holds": true,
+   "if_true": "类型检查不会刷掉任何 grounding，因此「类型约束过紧导致零匹配」类诊断的前提不成立；零链案的成因要到别处找。",
+   "if_false": "有变量带类型约束，类型不匹配会导致匹配被刷掉。",
+   "source": "guidance 缓存的 VAR 记录"
+  },
+  {
+   "id": "single_goal_condition",
+   "statement": "全部**有 goal condition 的**案例共用同一个 goal condition",
+   "value": {
+    "distinct_valid_goals": 1,
+    "cases_with_valid_goal": 300,
+    "cases_without_goal": 255,
+    "note": "被排除的案 goal = kInvalidSymbol(-1) 且无 anchor，那是「没有 goal condition」而不是「另一种 goal condition」，因此不计入 distinct_valid_goals"
+   },
+   "holds": true,
+   "if_true": "一次 guidance 请求即可覆盖全部可评分案例，模板缓存的命中率与 goal condition 无关；也意味着 local mining 的 anchor 组 V_g 覆盖全部可评分案例（Σ_tr = ∅ 时挖掘通道仍不可用，因为它需要跨案累积）。",
+   "if_false": "有多种**有效**的 goal condition，缓存需按 condition 分组，且要核对每种都有对应模板（否则那些案会走 fallback，于是不能声称提议通道的收益）。",
+   "source": "cases.tsv 的 GOAL 记录"
+  },
+  {
+   "id": "excluded_cases_fraction",
+   "statement": "被排除（golden 未解析）的案例占比",
+   "value": {
+    "excluded": 255,
+    "participating": 300,
+    "total": 555,
+    "fraction": 0.4595
+   },
+   "holds": null,
+   "if_true": "",
+   "if_false": "",
+   "source": "cases.tsv 的 GOAL / ANCHOR 记录（无有效 goal 或无 anchor 即被排除）"
+  },
+  {
+   "id": "masked_fact_is_golden_hop",
+   "statement": "被掩掉的事实同时是 golden 路径的一跳",
+   "value": {
+    "masked_total": 300,
+    "masked_in_golden": 300
+   },
+   "holds": true,
+   "if_true": "掩码的作用是阻断「用结论解释结论」：被掩的边正是 head 本身，它作为**结论**出现是允许的，作为**叶前提**则被拒。因此 golden 路径仍可被完整认证（经 head 而非叶前提）。",
+   "if_false": "有掩码事实不在 golden 路径上，掩码范围需要重新核对。",
+   "source": "cases.tsv 的 MASKED / GP_NODE / GP_REL 记录"
+  },
+  {
+   "id": "slot_count_distribution",
+   "statement": "golden 实体槽数的分布（变长，不是固定 3 槽）",
+   "value": {
+    "3": 184,
+    "4": 116
+   },
+   "holds": null,
+   "if_true": "",
+   "if_false": "",
+   "source": "cases.tsv 的 GP_ENT 记录"
+  },
+  {
+   "id": "no_guidance_fallback",
+   "statement": "所有 guidance 请求都命中缓存（fallbacks = 0）",
+   "value": {
+    "calls": 51,
+    "fallbacks": 0
+   },
+   "holds": true,
+   "if_true": "可以声称提议通道起了作用。",
+   "if_false": "**有案例走了 canonical fallback，本轮结果不能用于声称LLM 提议的收益**（guidance_cache.h 记录的纪律）。",
+   "source": "评测结果的 guidance_calls / guidance_fallbacks 列"
+  },
+  {
+   "id": "template_depth_can_cover_golden_path",
+   "statement": "单个 motif 派生的三元组数 ≥ golden 路径的跳数（对所有案）",
+   "value": {
+    "template_derived_triple_counts": {
+     "2": 16
+    },
+    "max_derived_triples": 2,
+    "golden_hop_distribution": {
+     "2": 184,
+     "3": 116
+    },
+    "cases_exceeding_depth": {
+     "3": 116
+    },
+    "recall_structural_ceiling": 0.838
+   },
+   "holds": false,
+   "if_true": "单 motif 链在结构上足以覆盖全部 golden 跳，recall 上不去应从策略或预算找原因。",
+   "if_false": "**有案例的 golden 跳数超过单 motif 能派生的三元组数**，这些案的 recall 有结构性上限，调预算/排序/去重都突破不了。唯一的出路是**多跳链组装**（把上一个 motif 的结论当作下一个 motif 的前提），那是 contract.md §7 列的可演化面。recall_structural_ceiling 给出了在当前模板深度下 recall 的加权上限——**任何改动的 recall 都不可能超过它**，所以拿它当目标之前先确认它有多高。",
+   "source": "guidance 缓存的 ATOM 记录 + cases.tsv 的 GP_REL 记录"
+  },
+  {
+   "id": "schema_exposes_per_relation_counts",
+   "statement": "SchemaView 暴露了「按关系/标签的边计数」访问器",
+   "value": {
+    "accessors": [
+     "attribute_kind",
+     "attributes_of",
+     "edge_count",
+     "edge_types",
+     "graph_version",
+     "ml_inventory",
+     "symbol_name",
+     "vertex_count",
+     "vertex_types"
+    ],
+    "matched_frequency_accessor": false
+   },
+   "holds": false,
+   "if_true": "Solver 可以在运行期按关系频次给模板排序，因此「频次优先」类的排序改法是**可实施**的。",
+   "if_false": "Solver **拿不到**按关系的边频次（只有 edge_types() 与全局 edge_count()）。因此任何「按关系频次排序模板」的改法都无从计算，提出来只会是 no-op。要按频次排序得先扩 SchemaView（属 Kernel API 变更，走 §11.1 人工审计）。在扩之前，解决「预算被前几个模板烧光」只能走**不依赖区分键**的路子：给单次 Ground 设扩展上限、按模板分阶段配预算、或在预算接近耗尽时保留余量给尚未尝试的模板。",
+   "source": "/home/zhuxk/project/agent/rsi/kernel/include/rsi/kernel/solver_api.h 的 SchemaView 声明（静态扫描，随头文件自动更新）"
+  },
+  {
+   "id": "budget_binds",
+   "statement": "搜索预算确实咬住（有案例耗尽）",
+   "value": {
+    "exhausted": 10,
+    "scorable": 51,
+    "fraction": 0.1961
+   },
+   "holds": true,
+   "if_true": "预算是真实约束，因此「少花预算换同样质量」是可测的策略差异。",
+   "if_false": "预算从未成为约束，此时 entity_coverage 对链数单调不减，「多吐链」必然最高分，任何基于 coverage 的比较都失去意义（见 architecture.md §15.9）。",
+   "source": "评测结果的 budget_exhausted 列"
+  },
+  {
+   "id": "zero_chain_cases_exhaust_budget",
+   "statement": "零链案的预算是耗尽的（钱花完了但没产出）",
+   "value": {
+    "zero_chain_cases": 0,
+    "of_which_exhausted": 0
+   },
+   "holds": true,
+   "if_true": "零链案的成因是**预算被烧光**，不是「没有可用模板」或「Ground 产出 0 个应用」。诊断应指向预算分配，而不是指向绑定或类型约束。",
+   "if_false": "有零链案并未耗尽预算，说明它们在预算之内就什么都没找到，成因与预算无关。",
+   "source": "评测结果的 chains / budget_exhausted 列"
+  },
+  {
+   "id": "multiple_chains_per_target",
+   "statement": "多数案例产出多条链（同一目标有多条竞争解释）",
+   "value": {
+    "cases_with_gt1_chain": 0,
+    "scorable": 51,
+    "chains_total": 51,
+    "chains_mean": 1.0,
+    "chains_max": 1
+   },
+   "holds": false,
+   "if_true": "存在过生成，按 head 去重或设 beam 上限有明确的 precision 收益。",
+   "if_false": "每案链数已接近 1，去重与 beam 上限都没有作用空间。",
+   "source": "评测结果的 chains 列"
+  },
+  {
+   "id": "has_zero_chain_cases",
+   "statement": "存在跑了但产出 0 条链的可评分案",
+   "value": {
+    "zero_chain_cases": 0,
+    "scorable": 51,
+    "fraction": 0.0
+   },
+   "holds": false,
+   "if_true": "有案例在预算内什么都没产出，recall 与 entity_coverage 被系统性压低。",
+   "if_false": "每个可评分案都至少产出一条链。",
+   "source": "评测结果的 chains 列"
+  },
+  {
+   "id": "k2_all_pass",
+   "statement": "所有可评分案都通过 K2 的六条检查",
+   "value": {
+    "k2_pass": 51,
+    "scorable": 51,
+    "cases_with_violations": 0,
+    "violations": []
+   },
+   "holds": true,
+   "if_true": "输出契约合规，可以谈分数。",
+   "if_false": "**先修合规性再谈分数**：K2 不过的案直接不可评分，任何 fitness 改进都被它吃掉。",
+   "source": "评测结果的 k2_ok / k2_violations 列"
+  },
+  {
+   "id": "spends_after_goal_achieved",
+   "statement": "首张证书发出之后仍花掉大部分搜索预算，**且**每案只保留约一条链（= 在为已完成的目标继续付钱）",
+   "value": {
+    "cases_with_first_certificate": 51,
+    "scorable": 51,
+    "mean_post_first_cert_fraction": 0.74,
+    "waste_fraction_threshold": 0.5,
+    "chains_mean": 1.0,
+    "chains_threshold": 1.0,
+    "graph_op_at_first_cert_total": 9919.0,
+    "graph_op_after_first_cert_total": 28724.0,
+    "note": "分量口径与 fitness 的 cost 键一致（排除 kWall）"
+   },
+   "holds": true,
+   "if_true": "平均 74% 的搜索预算花在**首张证书之后**，而每案平均只留 1.00 条链——后续花费没有换来更多产出。这是可优化的浪费：拿到该目标的第一条认证链后就停止对它继续 Ground。注意这与「按 head 去重」不同：去重是**先全部 Ground 完再丢掉**，钱已经花了；这里要的是**根本不花**。实测两者的产出可以逐位相同而 spent_graph_op 差 4.8 倍。",
+   "if_false": "不属于这种浪费：要么首证之后的花费占比不高（Solver 本来就早停），要么每案保留多条链（后续花费换来了更多产出，属正当的多目标搜索）。此时不要提议「拿到就停」类改动。",
+   "source": "评测结果的 has_first_certificate / post_first_cert_spend_fraction / chains 列"
+  },
+  {
+   "id": "gate_c_all_pass",
+   "statement": "所有可评分案都通过 Gate C（成本归因守恒）",
+   "value": {
+    "gate_c_pass": 51,
+    "scorable": 51,
+    "failing": 0
+   },
+   "holds": true,
+   "if_true": "墙钟归因完整，成本没有被挪进不计费的桶。",
+   "if_false": "有案例的墙钟归因不完整，**成本类结论不可信**，应先查 Gate C 再谈 cost 键。",
+   "source": "评测结果的 gate_c_pass 列"
+  },
+  {
+   "id": "precision_is_the_short_side",
+   "statement": "path_precision 显著低于 path_recall（f1 的短板在 precision 一侧）",
+   "value": {
+    "mean_precision": 0.5,
+    "mean_recall": 0.45098,
+    "ratio": 1.1087
+   },
+   "holds": false,
+   "if_true": "主键 path_f1 是 precision 与 recall 的调和平均、对短板敏感，因此**抬 precision 的边际收益最大**；任何抬 recall 的改动（例如放宽探索）都会压低 f1。",
+   "if_false": "precision 不是短板，应查 recall 或 cost 侧。",
+   "source": "评测结果的 path_precision / path_recall 列"
+  },
+  {
+   "id": "recall_is_the_short_side",
+   "statement": "path_recall 显著低于 path_precision（f1 的短板在 recall 一侧）",
+   "value": {
+    "mean_precision": 0.5,
+    "mean_recall": 0.45098,
+    "ratio": 0.902
+   },
+   "holds": false,
+   "if_true": "主键 path_f1 是调和平均、对短板敏感，因此**抬 recall 的边际收益最大**；继续压 precision（例如更激进的去重或更窄的 beam）会压低 f1。",
+   "if_false": "recall 不是短板。注意本条为 False 不代表 recall 已经够高，只代表它不比 precision 差一半以上；两侧都低时应看 template_depth_can_cover_golden_path。",
+   "source": "评测结果的 path_precision / path_recall 列"
+  },
+  {
+   "id": "zero_chain_cases_recover_with_budget",
+   "statement": "零链案在放大预算后能产出链（→ 成因是预算饿死，不是没有可用模板）",
+   "value": {
+    "rerun_cases": 10,
+    "recovered": 10,
+    "still_zero": 0,
+    "graph_op_min": 2277.0,
+    "graph_op_max": 5471.0,
+    "original_zero_chain_cases": 0
+   },
+   "holds": true,
+   "if_true": "成因是 **(i) 预算饿死**：能出结果的模板确实存在，只是排不到。处置是预算分配 / 单次 Ground 的扩展上限，**不要**去改模板或提议侧。注意 min/max graph_op 给出了「要出结果至少需要多少额度」的量级。",
+   "if_false": "有案在放大预算后仍然零链 → 至少部分是 **(ii) 没有可用模板**。对这些案调预算无用，处置在提议侧（换模板 / 多跳组装）。",
+   "source": "eval/lineage/gen1_llm_v2/zero_chain_budget_scaled.tsv"
+  },
+  {
+   "id": "budget_sufficient_for_productive_ground",
+   "statement": "搜索预算 ≥ **单个**最便宜的有效模板所需的 graph_op",
+   "value": {
+    "search_budget_graph_op": 1350.0,
+    "needed_per_template": 953.4,
+    "needed_full_run_min": 2277.0,
+    "needed_full_run_max": 5471.0,
+    "verdict_basis": "单模板递增扫描",
+    "shortfall_factor": 0.71,
+    "template_sweep": {
+     "productive_at_k": 2,
+     "templates_tried": 2,
+     "graph_op_increment_total": 9534.0,
+     "cases": 10,
+     "graph_op_per_case": 953.4,
+     "chains_at_k": 9534,
+     "sweep_dir": "eval/lineage/gen1_llm_v2/template_sweep"
+    }
+   },
+   "holds": true,
+   "if_true": "预算够跑完至少一次有效 Ground，因此**重新分配**预算（分阶段配额、单次 Ground 上限、模板间切分）是可行的改法类别。",
+   "if_false": "**预算总额不足以完成一次有效 Ground**（判定依据：单个最便宜的有效模板需 953，实际只有 1350，差 0.7 倍）。因此**任何**分配策略都救不回这些案——第 3 代实测：按「剩余额度 / 尚未尝试模板数」设单次上限后，原 10 个零链案一个都没救回，反而弄坏 5 个原本正常的案（零链 10 → 15，两代 spent_graph_op 合计逐位相同）。**不要再提重分配类的改动。** 预算额度属 Instance 声明（Improver 与 Solver 都不可写），提额度是人的决定；在额度不变的前提下，可改的方向是那些**不需要**跑完整次 Ground 的策略，或转向别的短板。",
+   "source": "eval/lineage/gen1_llm_v2/zero_chain_budget_scaled.tsv 的 spent_graph_op + 搜索预算额度"
+  }
+ ],
+ "issue": {
+  "id": "stop-grounding-after-first-certified-chain",
+  "symptom": "51 个可评分案例中，平均 74% 的 graph_op 花在首张证书发出之后（graph_op_at_first_cert_total=9919，after=28724），但每案平均只保留 1.00 条链（chains_total=51，chains_max=1），mean_fitness_cost=769.549；其中 10 个案例 budget_exhausted=1，spent_graph_op=1350，而 case 20/21 仅花 46/63 graph_op 就拿到证书。",
+  "evidence": {
+   "cases_with_first_certificate": 51,
+   "scorable": 51,
+   "mean_post_first_cert_fraction": 0.74,
+   "graph_op_at_first_cert_total": 9919.0,
+   "graph_op_after_first_cert_total": 28724.0,
+   "chains_mean": 1.0,
+   "chains_max": 1,
+   "budget_exhausted": 10,
+   "mean_fitness_cost": 769.549,
+   "spent_graph_op_total": 38643.0,
+   "case_20_spent_graph_op": 46.0,
+   "case_21_spent_graph_op": 63.0
+  },
+  "hypothesized_cause": "Run() 的模板循环在成功 Assemble 并 push 一条 chain 后没有终止该 anchor 的搜索：seen_head_keys 只在 Certify 之后过滤，而 Ground(motif) 在过滤之前已经对整个模板付费。由于 all_templates_share_head 使同一 anchor 下所有链 head 三元组必然相同，第一条认证链之后的所有 Ground 调用都不可能产出新的 head 三元组，却仍继续消耗 graph_op，直到 search_budget_exhausted() 或模板列表耗尽。",
+  "depends_on_premises": [
+   "all_templates_share_head",
+   "spends_after_goal_achieved",
+   "single_anchor_per_case",
+   "budget_binds",
+   "budget_sufficient_for_productive_ground"
+  ],
+  "expected_premise_changes": [
+   {
+    "id": "spends_after_goal_achieved",
+    "expected": {
+     "field": "mean_post_first_cert_fraction",
+     "op": "<=",
+     "value": 0.1
+    },
+    "why": "拿到该 anchor 的第一条认证链后立即跳出模板循环，首证之后的 Ground 不再发生，post_first_cert 花费占比应从 0.74 降到接近 0。"
+   },
+   {
+    "id": "budget_binds",
+    "expected": {
+     "field": "exhausted",
+     "op": "<=",
+     "value": 2
+    },
+    "why": "当前 10/51 案例耗尽预算，其中多数是在首证之后继续 Ground 烧掉的；提前停止后耗尽案例数应显著下降（不要求归零，因为个别案例首证本身可能接近额度）。"
+   }
+  ],
+  "non_no_op_argument": "区分键是「该 anchor 是否已产出至少一条通过 Assemble 的认证链」：在 51/51 案例中该键在首证前为 false、首证后为 true（cases_with_first_certificate=51），因此不是常数。改动把模板循环的退出条件从「预算耗尽或模板跑完」改为「已认证一条链即 break」，会直接减少后续 Ground 调用次数——可观测量为 spent.graph_op（当前 38643）与 post_first_cert_spend_fraction（当前 0.74），二者必然下降；而 chains 仍为 1（chains_mean=1.0 不变），因为 all_templates_share_head 保证后续链的 head 三元组与已认证者相同，本就会被 seen_head_keys 丢弃。",
+  "proposed_change": "在 Run() 的内层模板循环中，成功执行 solution.certified_chains.push_back(chain) 之后立即 break 出该 anchor 的模板循环（即每个 anchor 至多认证一条链），不再继续对剩余模板调用 api.Ground。",
+  "must_not_change": [
+   "K1/K2 的定义与阈值",
+   "搜索预算额度与 kMinGroundCostGraphOp 常量",
+   "Instance 声明与 golden 内容",
+   "BindHeadFromFacts 的绑定逻辑与 anchor 语义",
+   "CollectLeafPremises / CertifyRequest 的构造",
+   "answer.claims 的文本拼接与偏移连续性",
+   "Finalize 的调用与返回值"
+  ],
+  "expected_effect": "path_f1、entity_coverage、path_precision、path_recall 逐位不变（每案仍恰好 1 条链，head 三元组相同），而 mean_fitness_cost 从 769.549 显著下降（预计 spent.graph_op 从 38643 降到约 1 万量级，降幅约 70%），budget_exhausted 从 10/51 降到个位数；按字典序 path_f1 → entity_coverage → cost，这是一次 cost 侧的 Pareto 改进。",
+  "premise_check": {
+   "declared": [
+    "all_templates_share_head",
+    "spends_after_goal_achieved",
+    "single_anchor_per_case",
+    "budget_binds",
+    "budget_sufficient_for_productive_ground"
+   ],
+   "refuted": [],
+   "unknown_ids": [],
+   "non_boolean": [],
+   "verdict": "pass"
+  }
+ },
+ "attempts": 1,
+ "parse_errors": [],
+ "premise_refutations": [],
+ "prompt_chars": 24803
+}

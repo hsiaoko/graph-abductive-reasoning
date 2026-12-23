@@ -1,0 +1,24 @@
+{
+ "gen": 5,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen5/solver.cc",
+ "so_path": "/tmp/gen5/solver.so",
+ "content_hash": "631bef84cf8e4597",
+ "declared_version": "gen5-v1",
+ "diagnosis": "诊断：诊断前提成立。`seen_head_keys` 只在 `Certify` 之后过滤，而 `Ground(motif)` 在过滤前已对整个模板付费；同一 anchor 下所有模板 head 三元组相同，故首条认证链之后每轮 Ground 都不可能产出新链，却持续烧 graph_op（51 案中 74% 的 graph_op 花在首证之后，10 案耗尽 1350）。\n改动：在 `solution.certified_chains.push_back(chain)` 之后立即 `break` 出该 anchor 的模板循环（每 anchor 至多认证一条链），不再对剩余模板调用 `Ground`。\n其余（BindHeadFromFacts、CollectLeafPremises、文本拼接、Finalize 与返回值、预算常量）逐字不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen5/solver.so /tmp/gen5/solver.cc",
+ "diagnosis_path": "eval/lineage/gen4/diagnosis.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 41541,
+ "cache_key": "gen5-631bef84cf8e4597"
+}

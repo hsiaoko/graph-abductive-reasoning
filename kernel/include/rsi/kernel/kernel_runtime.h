@@ -113,6 +113,27 @@ class KernelRuntime final : public SolverApi {
   // GARAgent 教训说的「把成本挪进不计费桶」，且不需要 agent 有任何恶意。
   // 这个比例低就说明有成本在账本之外。
   const double* phase_wall_ms() const noexcept { return phase_wall_ms_; }
+
+  // **首张证书发出时**的搜索预算消耗快照，逐分量。
+  //
+  // 为什么需要它：账本只记总量，于是「花了多少」与「花在拿到结果之前还是
+  // 之后」不可区分。而后者才是一个具体的浪费形态——目标已经达成、
+  // 却继续为它付钱。2026-12-23 的实测：旋钮 `beam_cap=1`（拿到一条认证链
+  // 就停止探索）与谱系第 4 代（继续 Ground 全部 16 个模板）的 f1 与
+  // coverage **逐位相同**、链数与证书数也逐位相同（56/56），
+  // 而 spent_graph_op 是 7246 vs 34633（4.8×）、墙钟 45 vs 305 ms（6.8×）。
+  // 只看总量的任何指标都分不出这两者，只有「首个成功之后又花了多少」分得出。
+  //
+  // 取「首张证书」而不是「首条链组装完成」作为时间点：证书是 Kernel 第一次
+  // 确认「这个 grounding 的解释成立」，是最早的、不依赖 Solver 后续如何组链的
+  // 成功信号。且它完全由 Kernel 自己判定，不含任何任务或 golden 知识。
+  //
+  // has_first_certificate 为假时表示整轮一张证书都没发出，
+  // 此时快照无意义，调用方必须先查这个标志。
+  const double* spent_at_first_certificate() const noexcept {
+    return first_cert_spent_;
+  }
+  bool has_first_certificate() const noexcept { return have_first_cert_spent_; }
   double kernel_wall_ms() const noexcept {
     double total = 0.0;
     for (std::size_t i = 0; i < kKernelPhaseCount; ++i) {
@@ -185,6 +206,8 @@ class KernelRuntime final : public SolverApi {
   FinalizeResult last_finalize_;
   Solution finalized_solution_;
   double phase_wall_ms_[kKernelPhaseCount] = {0.0};
+  double first_cert_spent_[kCostComponentCount] = {0.0};
+  bool have_first_cert_spent_ = false;
   // 上一次 Kernel 调用返回的时刻。nullopt 表示还没有任何调用发生，
   // 此时「首次调用之前」的时间刻意不记进任何桶——它是 Gate C 的残差，
   // 正好用来检验第一次调用之前有没有藏成本。

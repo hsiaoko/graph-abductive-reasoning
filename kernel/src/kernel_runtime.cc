@@ -351,6 +351,14 @@ CertifyResult KernelRuntime::Certify(const CertifyRequest& request) {
     deps_.ledger->Charge(
         CostComponent::kPredicateEval,
         static_cast<double>(deps_.certificates->last_cost().predicate_checks));
+    // 首张证书发出时快照账本。必须在上面那次 Charge **之后**取，
+    // 否则快照会少算本次证书自己的谓词求值开销，
+    // 于是「首个成功之后的花费」被系统性地多算一笔。
+    if (!have_first_cert_spent_ && result.ok &&
+        result.state == ApplicationState::kCertified) {
+      deps_.ledger->ExportSpent(first_cert_spent_);
+      have_first_cert_spent_ = true;
+    }
   }
   return result;
 }

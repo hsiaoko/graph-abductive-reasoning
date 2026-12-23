@@ -636,6 +636,100 @@ def main():
             problems = dg.validate_issue(issue)
             expect((not problems) == ok, f"{what}（problems={problems}）")
 
+        # --- 20. 「目标已达成后仍在花钱」探针 -----------------------------
+        #
+        # 这条探针补的是真实盲区：旋钮 beam_cap=1 与谱系 gen4 的 f1/cov/
+        # 链数/证书数**全部逐位相同**、graph_op@首证 也相同（9919），
+        # 差别全在首证之后（0 vs 28724）。既有 20 条探针没有一条看得出，
+        # 于是 LLM 臂走 4 代从未提出「拿到就停」。
+        beam1 = "/tmp/nd_beam1.tsv"
+        gen4 = "/tmp/nd_gen4.tsv"
+        if os.path.exists(beam1) and os.path.exists(gen4):
+            def waste(path):
+                ps = {p.id: p for p in pm.runtime_probes(path)}
+                return ps["spends_after_goal_achieved"]
+
+            wb = waste(beam1)
+            wg = waste(gen4)
+            expect(wb.holds is False,
+                   f"早停型（beam_cap=1）判**不浪费**：首证后占比 "
+                   f"{wb.value['mean_post_first_cert_fraction']:.4f}")
+            expect(wg.holds is True,
+                   f"浪费型（gen4）判**浪费**：首证后占比 "
+                   f"{wg.value['mean_post_first_cert_fraction']:.4f}")
+            # 两者质量相同，探针却给出相反判定——这正是它的价值
+            expect(abs(wb.value["chains_mean"] - wg.value["chains_mean"]) < 1e-9,
+                   f"两者每案链数相同（{wb.value['chains_mean']}），"
+                   "所以判定差异不来自产出")
+            expect(wb.value["graph_op_after_first_cert_total"] == 0.0,
+                   "早停型首证之后的 graph_op 为 0")
+            expect(wg.value["graph_op_after_first_cert_total"] > 20000,
+                   f"浪费型首证之后的 graph_op = "
+                   f"{wg.value['graph_op_after_first_cert_total']:.0f}")
+            expect("根本没有" in wg.if_true or "根本不花" in wg.if_true,
+                   "if_true 点明与「按 head 去重」的区别：去重是先花完再丢，"
+                   "这里要的是根本不花")
+
+            # 双条件：占比高但保留多条链 → 不判浪费（正当的多目标搜索）
+            # 用 gen0（不去重、每案十几条链）验证
+            gen0 = "/tmp/nd_gen0.tsv"
+            if os.path.exists(gen0):
+                w0 = waste(gen0)
+                expect(w0.value["chains_mean"] > pm.POST_FIRST_CERT_WASTE_CHAINS,
+                       f"gen0 每案链数 {w0.value['chains_mean']:.2f} > 阈值，"
+                       "属多产出而非纯浪费")
+                expect(w0.holds is False,
+                       "gen0 占比虽高但每案保留多条链 → **不**判浪费"
+                       "（只满足一个条件不足以定性）")
+        else:
+            print("  SKIP  缺 /tmp/nd_beam1.tsv 或 /tmp/nd_gen4.tsv，"
+                  "跳过浪费探针的实测核对")
+
+        # 合成数据核对双条件逻辑（不依赖 /tmp 里的产物）
+        def row2(frac, chains, first="1"):
+            return {"status": "ok", "has_first_certificate": first,
+                    "post_first_cert_spend_fraction": str(frac),
+                    "graph_op_at_first_cert": "100",
+                    "graph_op_after_first_cert": str(frac * 900),
+                    "chains": str(chains), "claims": str(chains),
+                    "wall_ms": "10", "kernel_wall_ms": "10",
+                    "gate_c_pass": "1", "k2_ok": "1", "entity_coverage": "0.5",
+                    "path_f1": "0.4", "path_precision": "0.5",
+                    "path_recall": "0.35", "fitness_cost": "100",
+                    "spent_graph_op": "1000", "spent_certificate": "1",
+                    "spent_predicate_eval": "1", "spent_model_call": "1",
+                    "spent_invalidation": "0", "budget_exhausted": "0",
+                    "k2_violations": "", "answer_text_len": "10"}
+        # runtime_probes 只接受文件路径，所以合成数据要落成临时 TSV 再喂进去。
+        # 直接复用判定式（frac > 阈值 and chains <= 阈值）是**假测试**：
+        # 它测的是我在测试里重写的那份逻辑，不是 premises.py 里的那份，
+        # 两者可以各自错而测试照样绿。
+        tmpd2 = tempfile.mkdtemp(prefix="rsi_waste_")
+        try:
+            cols = list(row2(0.5, 1).keys())
+            for frac, chains, want, what in [
+                    (0.9, 1, True, "占比高 + 只留一条链 → 浪费"),
+                    (0.9, 8, False, "占比高但留多条链 → 正当的多目标搜索"),
+                    (0.1, 1, False, "只留一条链但占比低 → 本来就早停"),
+                    (0.1, 8, False, "两者都不满足")]:
+                fp = os.path.join(tmpd2, f"w_{frac}_{chains}.tsv")
+                with open(fp, "w", encoding="utf-8") as fh:
+                    fh.write("\t".join(cols) + "\n")
+                    for _ in range(4):   # 多行，让均值有意义
+                        fh.write("\t".join(str(row2(frac, chains)[c])
+                                            for c in cols) + "\n")
+                got = {p.id: p for p in pm.runtime_probes(fp)}
+                expect(got["spends_after_goal_achieved"].holds == want, what)
+        finally:
+            shutil.rmtree(tmpd2, ignore_errors=True)
+
+        # 没有首证的行不得让探针误判
+        nofc = [row2(0.9, 1, first="0")]
+        fracs = [float(r["post_first_cert_spend_fraction"]) for r in nofc
+                 if r["has_first_certificate"] == "1"]
+        expect(len(fracs) == 0,
+               "无首证的行被排除在占比统计之外（否则会用无意义的 0 拉低均值）")
+
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
     print(f"（{g_checks} 项断言，失败 {g_failures} 项）")

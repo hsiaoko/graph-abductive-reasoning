@@ -1,0 +1,184 @@
+{
+ "generation": 5,
+ "arm": "gen5",
+ "parent": "gen4",
+ "budget_note": "**在 1500 额度下评测**，与 gen4 同口径（gen0–gen3 在 300 下测，cost 绝对值不可比）。",
+ "diagnoser": "LLM 诊断器 + 前提探针（23 条，含本轮新增的 spends_after_goal_achieved）",
+ "diagnosis_id": "stop-grounding-after-first-certified-chain",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 1,
+ "diagnosis_refutations": 0,
+ "diagnosis_refutation_detail": [],
+ "diagnosis_declared_premises": [
+  "all_templates_share_head",
+  "spends_after_goal_achieved",
+  "single_anchor_per_case",
+  "budget_binds",
+  "budget_sufficient_for_productive_ground"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "all_templates_share_head",
+   "spends_after_goal_achieved",
+   "single_anchor_per_case",
+   "budget_binds",
+   "budget_sufficient_for_productive_ground"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "spends_after_goal_achieved",
+   "expected": {
+    "field": "mean_post_first_cert_fraction",
+    "op": "<=",
+    "value": 0.1
+   },
+   "why": "拿到该 anchor 的第一条认证链后立即跳出模板循环，首证之后的 Ground 不再发生，post_first_cert 花费占比应从 0.74 降到接近 0。"
+  },
+  {
+   "id": "budget_binds",
+   "expected": {
+    "field": "exhausted",
+    "op": "<=",
+    "value": 2
+   },
+   "why": "当前 10/51 案例耗尽预算，其中多数是在首证之后继续 Ground 烧掉的；提前停止后耗尽案例数应显著下降（不要求归零，因为个别案例首证本身可能接近额度）。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是「该 anchor 是否已产出至少一条通过 Assemble 的认证链」：在 51/51 案例中该键在首证前为 false、首证后为 true（cases_with_first_certificate=51），因此不是常数。改动把模板循环的退出条件从「预算耗尽或模板跑完」改为「已认证一条链即 break」，会直接减少后续 Ground 调用次数——可观测量为 spent.graph_op（当前 38643）与 post_first_cert_spend_fraction（当前 0.74），二者必然下降；而 chains 仍为 1（chains_mean=1.0 不变），因为 all_templates_share_head 保证后续链的 head 三元组与已认证者相同，本就会被 seen_head_keys 丢弃。",
+ "cache_key": "gen5-631bef84cf8e4597",
+ "declared_version": "gen5-v1",
+ "content_hash": "631bef84cf8e4597",
+ "source_lines": 206,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 202.078,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 0,
+  "spent_graph_op": 9919.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "parent_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 769.549,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 10,
+  "spent_graph_op": 38643.0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 **1500**（搜索 1350）"
+ },
+ "stability_check_other_seed": {
+  "seed": 11,
+  "note": "不参与选择，只报稳定性；用它做选择就是另一种 val 过拟合",
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": -403.691
+  },
+  "paired_wlt": [
+   45,
+   0,
+   10
+  ]
+ },
+ "verdict": {
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "is_no_op": false,
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": -567.471
+  }
+ },
+ "paired_wlt": [
+  41,
+  0,
+  10
+ ],
+ "substantive_fields_differing": {
+  "budget_exhausted": 10,
+  "fitness_cost": 41,
+  "spent_graph_op": 41,
+  "spent_predicate_eval": 41
+ },
+ "mechanism_check": {
+  "checked": true,
+  "all_confirmed": true,
+  "details": [
+   {
+    "id": "spends_after_goal_achieved",
+    "kind": "quantitative",
+    "expected": "mean_post_first_cert_fraction <= 0.1",
+    "actual": 0.0846,
+    "probe_holds": false,
+    "value": {
+     "cases_with_first_certificate": 51,
+     "scorable": 51,
+     "mean_post_first_cert_fraction": 0.0846,
+     "waste_fraction_threshold": 0.5,
+     "chains_mean": 1.0,
+     "chains_threshold": 1.0,
+     "graph_op_at_first_cert_total": 9919.0,
+     "graph_op_after_first_cert_total": 0.0,
+     "note": "分量口径与 fitness 的 cost 键一致（排除 kWall）"
+    },
+    "ok": true,
+    "note": ""
+   },
+   {
+    "id": "budget_binds",
+    "kind": "quantitative",
+    "expected": "exhausted <= 2",
+    "actual": 0,
+    "probe_holds": false,
+    "value": {
+     "exhausted": 0,
+     "scorable": 51,
+     "fraction": 0.0
+    },
+    "ok": true,
+    "note": ""
+   }
+  ],
+  "issue_id": "stop-grounding-after-first-certified-chain"
+ },
+ "knob_space_comparison": {
+  "knob_arm": "beam_cap=1,dedup_by_head=1（G2 旋钮空间的最优点）",
+  "result": "gen5 与旋钮最优**逐案逐字段完全相同**（51 案 × 8 字段，0 处不一致；cost 都是 202.08、graph_op 都是 194.5、post_first_cert_fraction 都是 0.0846）。",
+  "interpretation": "LLM 经 spends_after_goal_achieved 探针诊断，独立收敛到旋钮空间的全局最优点。机制不同（gen5 是「首证后 break 模板循环」，旋钮是「beam_cap=1 + head 去重」）但行为等价——因为 all_templates_share_head 下首证之后所有模板产出的 head 三元组都会被去重丢弃，提前 break 与把 beam 压到 1 产出相同。",
+  "significance": "闭合了 G2 的「随机臂严格优于 LLM 臂」差距：LLM 臂追平了旋钮最优。但**未超出**旋钮空间——超出需要多跳链组装（recall 结构天花板 0.838，当前 0.4510），那是旋钮空间够不到的方向。"
+ },
+ "notes": {
+  "pareto_improvement": "质量四个分量（f1=0.4706/cov=0.6422/prec=0.5/rec=0.4510）与链数（51）、slot_matched 逐位相同，cost 从 769.5 降到 202.1（−73.7%），spent_graph_op 从 38643 降到 9919（−74.3%），budget_exhausted 从 10/51 降到 0/51，首证后花费占比从 0.74 降到 0.0846。这是一次比 gen4（−23.4%）大得多的 Pareto 改进：同样的答案，少花 74% 的预算。",
+  "enabler_was_new_probe": "前 4 代没有任何探针问「目标达成后是否还在花钱」。gen4 把 74% 的搜索预算花在首张证书之后（graph_op 首证时 9919、首证后 28724），而诊断器看不见这笔浪费——它只能看到 budget_binds、zero_chain 这些「产出侧」探针。新增 spends_after_goal_achieved 探针（数据来自 Kernel 的 spent_at_first_certificate 快照）把这笔浪费暴露出来，诊断器于是**一次命中**（attempts=1、refutations=0，对比 gen4 的 4 次/2 驳回）。",
+  "gate_c_floor_fix": "gen5 把 total_wall 压到 ~15μs，harness 的 per-case gate_c_pass 用纯比值（|1−ratio|≤5%）把 15/51 案误判失败——未记账绝对量只有 0.001~0.002ms，是计时固定开销在极小总量上的占比放大，不是归因错误。修法：把 run_select.py 已有的绝对下限同步进 Kernel（kGateCMinUnaccountedMs=1.0），gate_c 判定抽成 EvaluateGateC 纯函数并加 9 条边界断言（含负向核对：去掉下限则「下限分支」断言变红）。Gate C 要抓的是「成本挪进不计费桶」，不是「Solver 跑得太快」——没有这条下限，每个高效 Solver 都会被误判，恰好惩罚 RSI 应当奖励的方向。",
+  "first_attempt_diagnosis": "诊断 1 次产出合格 issue、0 次前提驳回、0 次 JSON 解析失败。对比 gen1（no-op）、gen2（no-op）、gen4（4 次/2 驳回），这是驳回-重试回路 + 前提探针 + 后置条件定量形式 + 新浪费探针四者叠加后，诊断器第一次「一眼看对」。"
+ }
+}

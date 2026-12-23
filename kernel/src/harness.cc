@@ -374,6 +374,21 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
   ledger.ExportSpent(result.spent);
   ledger.ExportReserveSpent(result.reserve_spent);
 
+  // --- 首个成功之后的花费占比 ---
+  result.has_first_certificate = api.has_first_certificate();
+  if (result.has_first_certificate) {
+    double total = 0.0;
+    double after = 0.0;
+    for (std::size_t i = 0; i < kCostComponentCount; ++i) {
+      // 分量组成与 ActionCost 一致（排除 kWall），理由见 harness_api.h。
+      if (i == static_cast<std::size_t>(CostComponent::kWall)) continue;
+      result.spent_at_first_certificate[i] = api.spent_at_first_certificate()[i];
+      total += result.spent[i];
+      after += result.spent[i] - api.spent_at_first_certificate()[i];
+    }
+    result.post_first_cert_spend_fraction = (total > 0.0) ? (after / total) : 0.0;
+  }
+
   // --- Gate C：成本归因守恒（architecture.md §8.2）---
   //
   // 账本只在 Solver 调用 Kernel API 时扣费，所以「被记账的墙钟」=
@@ -389,19 +404,12 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
     result.phase_wall_ms[i] = api.phase_wall_ms()[i];
   }
   result.kernel_wall_ms = api.kernel_wall_ms();
-  if (result.total_wall_ms > 0.0) {
-    result.gate_c_accounted_ratio =
-        result.kernel_wall_ms / result.total_wall_ms;
-    // 比例不可能 > 1（阶段计时都发生在总计时区间内），
-    // 但若真出现了，说明两处时钟口径不一致，同样判失败而不是静默通过。
-    result.gate_c_pass =
-        std::fabs(1.0 - result.gate_c_accounted_ratio) <= kGateCTolerance;
-  } else {
-    // 总墙钟为 0 意味着分辨率不足，无法判定。判为不通过而不是通过：
-    // 「测不出来」与「测出来没问题」必须可区分，否则 Gate C 形同不存在。
-    result.gate_c_accounted_ratio = 0.0;
-    result.gate_c_pass = false;
-  }
+  // 判定逻辑抽成 EvaluateGateC 纯函数（见 harness_api.h），以便确定性地测
+  // 「比例超容差但绝对未记账 < 下限」这条边界——真实墙钟落在哪个区间不可控。
+  const GateCVerdict gc =
+      EvaluateGateC(result.total_wall_ms, result.kernel_wall_ms);
+  result.gate_c_accounted_ratio = gc.accounted_ratio;
+  result.gate_c_pass = gc.pass;
   result.guidance_calls = api.guidance_calls();
   result.guidance_fallbacks = api.guidance_fallbacks();
   result.guidance_rejected = api.guidance_rejected();

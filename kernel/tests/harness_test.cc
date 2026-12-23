@@ -404,6 +404,32 @@ int main() {
                k::KernelPhase::kFinalize)] < 1000.0,
            "单次 Finalize 的墙钟是毫秒量级（不是被 ε 抬成的 1.0 计数）");
 
+    // --- 首张证书时的账本快照 ---
+    //
+    // 这个快照是「目标已达成后是否仍在花钱」的唯一数据来源：
+    // 账本只记总量，于是「花了多少」与「花在拿到结果之前还是之后」不可区分。
+    // 实测旋钮 beam_cap=1 与谱系第 4 代的 f1/cov/链数/证书数全部逐位相同、
+    // graph_op@首证 也相同（9919），差别全在首证之后（0 vs 28724）。
+    Expect(r.has_first_certificate, "发出了证书 → has_first_certificate 为真");
+    const double gop_total =
+        r.spent[static_cast<std::size_t>(k::CostComponent::kGraphOp)];
+    const double gop_at =
+        r.spent_at_first_certificate[static_cast<std::size_t>(
+            k::CostComponent::kGraphOp)];
+    Expect(gop_at > 0.0, "首证快照里的 kGraphOp 非零（Ground 确实花过钱）");
+    Expect(gop_at <= gop_total + 1e-9,
+           "首证快照不超过总消耗（快照是前缀，不是另一套口径）");
+    Expect(r.post_first_cert_spend_fraction >= 0.0 &&
+               r.post_first_cert_spend_fraction <= 1.0,
+           "首证后花费占比落在 [0,1]");
+    // 快照必须在**本次证书的 Charge 之后**取，否则少算本次证书的谓词求值，
+    // 于是「首证之后的花费」被系统性多算一笔。这里用 kPredicateEval 核对：
+    // 首证那一次 Certify 至少扣 ε，所以快照里的 predicate_eval 必须非零。
+    Expect(r.spent_at_first_certificate[static_cast<std::size_t>(
+               k::CostComponent::kPredicateEval)] > 0.0,
+           "快照含首证那次 Certify 自己的谓词求值开销"
+           "（说明快照取在 Charge 之后，不是之前）");
+
     const auto fit = harness.ComposeFitness(r, objective);
     Expect(fit.has_value(), "可评分的案 ComposeFitness 给出键");
     if (fit.has_value()) {
@@ -443,6 +469,9 @@ int main() {
     FixedFactory<NeverFinalizes> nf(w.Rule());
     const k::RunResult r =
         harness.RunOnce(instance, objective, nf, "ignored", true);
+    Expect(!r.has_first_certificate,
+           "一张证书都没发出 → has_first_certificate 为假"
+           "（此时快照无意义，调用方必须先查这个标志）");
     Expect(!r.completed, "从不调 Finalize → completed 为假");
     Expect(!r.contract.contract_satisfied, "K2 未执行 → 契约不成立");
     bool saw = false;
@@ -693,6 +722,49 @@ int main() {
     Expect(reg.format_names().size() == before + 1, "同名注册被忽略，不覆盖");
     reg.Register(nullptr);
     Expect(reg.format_names().size() == before + 1, "注册 nullptr 被忽略");
+  }
+
+  // --- EvaluateGateC：纯函数的边界 ----------------------------------------
+  //
+  // 内联在 RunOnce 里时，gate_c 判定测不到「比例超容差但绝对未记账 < 下限」
+  // 这条分支——真实墙钟落在哪个区间由机器负载决定，不可控。抽成纯函数后，
+  // 这里用确定的 (total, kernel) 输入把每条判据都钉死，且**证明它能变红**：
+  // 既有只因下限才通过的案，也有下限救不了、必须失败的案。
+  {
+    // 判据 2：比例在容差内 → 通过（与下限无关）。
+    auto v = k::EvaluateGateC(100.0, 99.0);
+    ExpectClose(v.accounted_ratio, 0.99, "ratio=99/100");
+    Expect(v.pass, "比例 0.99 在容差内 → 通过");
+
+    // 判据 3 的核心：比例 0.90 超容差（|1−0.9|=0.10 > 0.05），但未记账
+    // 仅 0.002ms < 1.0ms 下限 → 通过。这正是第 5 代高效 Solver 的形态，
+    // 没有下限它会被误判失败。
+    v = k::EvaluateGateC(0.020, 0.018);
+    ExpectClose(v.accounted_ratio, 0.9, "ratio=0.018/0.020=0.9");
+    Expect(v.pass, "比例超容差但未记账 0.002ms < 下限 → 通过（下限分支）");
+
+    // 下限是**严格小于**：未记账恰好 1.0ms 不算「无可藏成本」。
+    // ratio=0.5 超容差，unaccounted=1.0 不 < 1.0 → 失败。
+    v = k::EvaluateGateC(2.0, 1.0);
+    Expect(!v.pass, "未记账恰好等于下限 1.0ms 且比例超容差 → 失败（边界严格）");
+
+    // 判据 3 的反面：未记账 20ms ≥ 下限且比例 0.8 超容差 → 失败。
+    // 这是 Gate C 真正要抓的「成本被挪进不计费桶」。
+    v = k::EvaluateGateC(100.0, 80.0);
+    Expect(!v.pass, "未记账 20ms ≥ 下限且比例超容差 → 失败（真归因错误）");
+
+    // 判据 1：total ≤ 0 → 失败，ratio 0。「测不出来」≠「没问题」。
+    v = k::EvaluateGateC(0.0, 0.0);
+    ExpectClose(v.accounted_ratio, 0.0, "total=0 → ratio 0");
+    Expect(!v.pass, "total_wall=0（分辨率不足）→ 失败");
+
+    // 判据 3 要求未记账**非负**：kernel > total（ratio > 1）是时钟口径不一致，
+    // 是真错误。若下限不检查非负，unaccounted=−6 < 1.0 会把它误救成通过。
+    v = k::EvaluateGateC(100.0, 106.0);
+    Expect(!v.pass, "ratio>1 且超容差（时钟不一致）→ 失败，下限不得救负未记账");
+    // 但 ratio 略 > 1 且在容差内（时钟抖动）仍应通过——由判据 2 放行。
+    v = k::EvaluateGateC(100.0, 100.5);
+    Expect(v.pass, "ratio=1.005 在容差内（时钟抖动）→ 通过");
   }
 
   std::printf("\n%s（%d 项断言，失败 %d 项）\n",

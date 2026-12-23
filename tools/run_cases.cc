@@ -311,6 +311,8 @@ const char* const kColumns =
     "wall_ms\tanswer_text_len\tanswer_text_truncated\tanswer_text\t"
     "golden_answer_text\tquestion_text\tfailure_reason\t"
     "gate_c_pass\tgate_c_accounted_ratio\tkernel_wall_ms\t"
+    "has_first_certificate\tpost_first_cert_spend_fraction\t"
+    "graph_op_at_first_cert\tgraph_op_after_first_cert\t"
     "phase_ground_ms\tphase_check_ms\tphase_certify_ms\tphase_assemble_ms\t"
     "phase_invalidate_ms\tphase_finalize_ms\tphase_guidance_ms\t"
     "phase_solver_side_ms";
@@ -420,6 +422,10 @@ enum Col : std::size_t {
   kGateCPass,
   kGateCRatio,
   kKernelWallMs,
+  kHasFirstCert,
+  kPostFirstCertFrac,
+  kGraphOpAtFirstCert,
+  kGraphOpAfterFirstCert,
   kPhaseFirst,     // 之后 kKernelPhaseCount 列是各阶段墙钟
   kColumnCount = kPhaseFirst + k::kKernelPhaseCount,
 };
@@ -778,8 +784,17 @@ int main(int argc, char** argv) {
     row.Set(kFailureReason + 1, r.gate_c_pass);
     row.Set(kFailureReason + 2, r.gate_c_accounted_ratio);
     row.Set(kFailureReason + 3, r.kernel_wall_ms);
+    row.Set(kHasFirstCert, r.has_first_certificate);
+    row.Set(kPostFirstCertFrac, r.post_first_cert_spend_fraction);
+    const double gop_at =
+        r.spent_at_first_certificate[static_cast<std::size_t>(
+            k::CostComponent::kGraphOp)];
+    row.Set(kGraphOpAtFirstCert, gop_at);
+    row.Set(kGraphOpAfterFirstCert,
+            r.spent[static_cast<std::size_t>(k::CostComponent::kGraphOp)] -
+                gop_at);
     for (std::size_t ph = 0; ph < k::kKernelPhaseCount; ++ph) {
-      row.Set(kFailureReason + 4 + ph, r.phase_wall_ms[ph]);
+      row.Set(kPhaseFirst + ph, r.phase_wall_ms[ph]);
     }
     row.Write(out);
   }

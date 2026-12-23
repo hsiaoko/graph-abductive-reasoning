@@ -333,6 +333,13 @@ def gate_b_smoke(binary, args, policy, pool_file, out_dir):
 # 用「未记账的**绝对**毫秒数」而不是「总墙钟下限」作判据，因为它直接对应
 # 风险大小：Gate C 要抓的是被挪进不计费桶的成本，而 0.08 ms 的未记账时间
 # 无论比例多难看都不构成可优化的收益。
+#
+# 这个值与 Kernel 的 kGateCMinUnaccountedMs（harness_api.h）是**同一个量**：
+# 那边是逐案口径（写进 results.tsv 的 gate_c_pass 列，供代际比较与诊断读），
+# 这边是聚合口径（跨案求和后判，作选择闸门）。两处必须同值——改一处而漏改
+# 另一处，会让「逐案列全过」与「聚合判失败」（或反之）同时出现，而没有任何
+# 一处报错。2026-12-23 第 5 代正是逐案列先暴露了下限缺失（高效 Solver 把
+# total_wall 压到 ~15μs，纯比值误判 15/51 案 gate_c_pass=0）。
 GATE_C_MIN_UNACCOUNTED_MS = 1.0
 
 

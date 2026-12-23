@@ -41,8 +41,22 @@ import csv
 import json
 import os
 import re
+import statistics as st
 
 csv.field_size_limit(10**9)
+
+# 「目标已达成后仍在花钱」的判定阈值。
+#
+# 0.5：首张证书之后花掉超过一半搜索预算。取一半而不是更低，是因为多模板
+# 搜索天然会在首个成功之后继续试别的模板，占比略高属正常；实测浪费型
+# （谱系 gen4）与早停型（旋钮 beam_cap=1）相距很远，阈值放中间即可，
+# 不需要精调。
+# 1.0 条链：每案平均只留一条链，说明后续花费没换来更多产出。
+#
+# 两个条件必须**同时**满足才判浪费：占比高但保留多条链是正当的多目标搜索，
+# 只留一条链但占比低说明本来就早停。理由见 spends_after_goal_achieved 探针。
+POST_FIRST_CERT_WASTE_FRAC = 0.5
+POST_FIRST_CERT_WASTE_CHAINS = 1.0
 
 
 class Probe:
@@ -746,6 +760,61 @@ def runtime_probes(results_path):
         if_false="**先修合规性再谈分数**：K2 不过的案直接不可评分，"
                 "任何 fitness 改进都被它吃掉。",
         source="评测结果的 k2_ok / k2_violations 列"))
+
+    # --- 「目标已达成后是否仍在花钱」-------------------------------------
+    #
+    # 这条探针补的是 2026-12-23 发现的诊断盲区。当时实测：旋钮 beam_cap=1
+    # （拿到一条认证链就停止探索）与谱系第 4 代（继续 Ground 全部 16 个模板）
+    # 的 path_f1 与 entity_coverage **逐位相同**、链数与证书数也逐位相同
+    # （56/56），而 spent_graph_op 是 7246 vs 34633（4.8×）、
+    # 墙钟 45 vs 305 ms（6.8×）。
+    #
+    # 20 条既有探针**没有一条**能看出这个差别：它们要么比质量
+    # （两者相同），要么比总量（只说「预算咬住了」，不说钱花在拿到结果
+    # 之前还是之后）。于是 LLM 臂走了 4 代从未提出「拿到就停」——
+    # gen1 改「怎么处理已找到的」、gen4 改「预算不足时跳过模板」，
+    # 两代都在优化找到之后的事，没有一代想到找到了就别再找。
+    #
+    # **占比高本身不等于浪费**：多 anchor、多目标的 Solver 本就该在首个
+    # 成功之后继续花钱。因此判浪费要两个条件合起来——
+    #   (1) 首证之后仍花掉大部分搜索预算，且
+    #   (2) 每案只保留约一条链（说明后续花费没有换来更多产出）。
+    # 只满足 (1) 时可能是正当的多目标搜索，只满足 (2) 时可能是本来就便宜。
+    first_cert = [r for r in ok if r.get("has_first_certificate") == "1"]
+    fracs = [_fnum(r, "post_first_cert_spend_fraction") for r in first_cert]
+    chains_mean = sum(int(_fnum(r, "chains")) for r in ok) / n
+    mean_frac = st.mean(fracs) if fracs else 0.0
+    gop_after = sum(_fnum(r, "graph_op_after_first_cert") for r in first_cert)
+    gop_at = sum(_fnum(r, "graph_op_at_first_cert") for r in first_cert)
+    wasteful = (len(fracs) > 0 and mean_frac > POST_FIRST_CERT_WASTE_FRAC
+                and chains_mean <= POST_FIRST_CERT_WASTE_CHAINS)
+    probes.append(Probe(
+        "spends_after_goal_achieved",
+        "首张证书发出之后仍花掉大部分搜索预算，**且**每案只保留约一条链"
+        "（= 在为已完成的目标继续付钱）",
+        {"cases_with_first_certificate": len(first_cert),
+         "scorable": n,
+         "mean_post_first_cert_fraction": round(mean_frac, 4),
+         "waste_fraction_threshold": POST_FIRST_CERT_WASTE_FRAC,
+         "chains_mean": round(chains_mean, 3),
+         "chains_threshold": POST_FIRST_CERT_WASTE_CHAINS,
+         "graph_op_at_first_cert_total": round(gop_at, 1),
+         "graph_op_after_first_cert_total": round(gop_after, 1),
+         "note": "分量口径与 fitness 的 cost 键一致（排除 kWall）"},
+        holds=wasteful,
+        if_true=(
+            f"平均 {100 * mean_frac:.0f}% 的搜索预算花在**首张证书之后**，"
+            f"而每案平均只留 {chains_mean:.2f} 条链——后续花费没有换来更多产出。"
+            "这是可优化的浪费：拿到该目标的第一条认证链后就停止对它继续 Ground。"
+            "注意这与「按 head 去重」不同：去重是**先全部 Ground 完再丢掉**，"
+            "钱已经花了；这里要的是**根本不花**。"
+            "实测两者的产出可以逐位相同而 spent_graph_op 差 4.8 倍。"),
+        if_false=(
+            "不属于这种浪费：要么首证之后的花费占比不高（Solver 本来就早停），"
+            "要么每案保留多条链（后续花费换来了更多产出，属正当的多目标搜索）。"
+            "此时不要提议「拿到就停」类改动。"),
+        source="评测结果的 has_first_certificate / "
+               "post_first_cert_spend_fraction / chains 列"))
 
     gc_bad = [r for r in ok if r.get("gate_c_pass") != "1"]
     probes.append(Probe(

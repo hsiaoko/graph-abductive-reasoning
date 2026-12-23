@@ -1987,6 +1987,110 @@ gen4 的改动是「预算不足时跳过模板」（仍尽量多试）——
 
 ---
 
+### 15.18 补上「目标达成后还在花钱吗」这条探针，LLM 臂一代追平旋钮最优（2026-12-23）
+
+§15.17 末尾指出了诊断链的盲区：**20 条探针没有一条在问「你已经拿到答案了，
+为什么还在付钱」**。gen4 把 74% 的搜索预算花在首张证书之后
+（`graph_op` 首证时 9919、首证后 28724），而诊断器看不见这笔浪费——
+它只有 `budget_binds`、`zero_chain_cases` 这些**产出侧**探针，
+没有一条看**花费的时间结构**。于是 LLM 臂走了 4 代，从未提出「拿到一条就停」，
+而这个策略就躺在旋钮空间的 `beam_cap=1` 里。
+
+#### 一、Kernel 先提供事实：首证时刻的账本快照
+
+探针要判「目标达成后还在花钱」，前提是知道**目标何时达成**、
+**达成时已经花了多少**。账本只记总量，「花了多少」与「花在拿到结果之前还是
+之后」不可区分。所以这是 Kernel 侧的能力缺口，先在 `KernelRuntime::Certify`
+里补：当一张证书**首次**被认证通过、且 `predicate_eval` 那笔费用已扣之后，
+把账本的逐分量消耗快照进 `spent_at_first_certificate[]`。
+
+快照必须在 Charge **之后**取，否则少算本次证书自己的谓词求值，
+「首证之后的花费」会被系统性多算一笔（`harness_test` 用 `kPredicateEval`
+钉死了这条：首证快照里的谓词求值必须非零）。`RunResult` 据此算出
+`post_first_cert_spend_fraction =（Σ非wall分量 − Σ首证快照）/ Σ分量`，
+分量组成刻意与 fitness 的 cost 键一致（同样排除 `kWall`），
+否则两个口径会打架：cost 键说「这个个体便宜」而本比例说「它浪费」。
+
+#### 二、探针把「占比高」与「每案只留一条链」合起来才判浪费
+
+`spends_after_goal_achieved`（`improver/premises.py`）不只看占比：
+高占比本身不一定是浪费——多 anchor、多目标的 Solver 本就该在首个成功之后
+继续花钱。所以判据是**两条合取**：`mean_post_first_cert_fraction > 0.5`
+**且** `chains_mean ≤ 1.0`（每案只留一条链，说明首证之后的花费没换来产出）。
+
+这条探针立刻能分开两个此前不可区分的个体：旋钮 `beam_cap=1` 与谱系 gen4
+的 f1/cov/链数/证书数/首证时 graph_op **全部逐位相同**（都是 9919），
+差别全在首证之后——`beam_cap=1` 是 0（拿到就停），gen4 是 28724（白烧）。
+探针给 `beam_cap=1` 判 `holds=False`（占比 0.0846，不浪费）、
+给 gen4 判 `holds=True`（占比 0.74，浪费）。**这是 gen4 的 fitness 与
+旋钮最优逐位相同、却严格更差的唯一可观测证据**，此前任何指标都分不开它们。
+
+#### 三、第 5 代：诊断器一次命中
+
+把这条探针喂给诊断器，它对 gen4 产出的 issue 是
+`stop-grounding-after-first-certified-chain`，**attempts=1、refutations=0、
+parse_errors=0**（对比 gen4 的 4 次/2 驳回、gen1/gen2 的 no-op）。
+它声明的前提含 `spends_after_goal_achieved`，后置条件是定量的
+`mean_post_first_cert_fraction ≤ 0.1` 与 `exhausted ≤ 2`，
+non_no_op_argument 直接引用了探针数字（首证后 74%、9919 vs 28724）。
+LLM_author 照它在模板循环里加了一句 `if (anchor_certified) break;`，
+Gate A/0/precheck 全过，无重试。
+
+评测（额度 1500、seed 3、同 gen4 口径）：
+
+| 指标 | gen4 | gen5 | 变化 |
+|---|---|---|---|
+| path_f1 / entity_coverage | 0.4706 / 0.6422 | 0.4706 / 0.6422 | 逐位相同 |
+| mean cost | 769.5 | **202.1** | **−73.7%** |
+| spent_graph_op（总） | 38643 | **9919** | −74.3% |
+| budget_exhausted | 10/51 | **0/51** | 清零 |
+| post_first_cert_fraction | 0.74 | **0.0846** | 浪费消除 |
+
+判定 `accept(fitness_better)`，配对 **W/L/T = 41/0/10**，机制后置条件
+**全部确认**（占比 0.0846 ≤ 0.1 ✓、耗尽 0 ≤ 2 ✓）。seed 11 稳定性同样
+`accept`（Δcost −403.7、W45/L0/T10），不是 val 过拟合。
+这是比 gen4（−23.4%）大得多的 Pareto 改进。
+
+#### 四、gen5 与旋钮最优**逐案逐字段完全相同**
+
+把 gen5 与 G2 旋钮空间的最优点 `beam_cap=1,dedup_by_head=1` 在同池同预算下
+逐案核对：**51 案 × 8 字段，0 处不一致**（cost 都是 202.08、graph_op 都是
+194.5、post_first_cert_fraction 都是 0.0846）。机制不同（gen5 是「首证后
+break 模板循环」，旋钮是「beam 压到 1 + head 去重」）但**行为等价**——
+因为 `all_templates_share_head` 下首证之后所有模板产出的 head 三元组都会被
+去重丢弃，提前 break 与把 beam 压到 1 产出相同。
+
+**这闭合了 §15.17 的差距**：LLM 臂追平了旋钮最优。但必须诚实标注——
+它**追平、未超出**。超出旋钮空间需要多跳链组装（recall 结构天花板 0.838、
+当前 0.4510），那是四个旋钮够不到的方向。所以 §15.17 的结论要修正为：
+「随机臂严格优于 LLM 臂」是**探针盲区**造成的，补上盲区后 LLM 臂一代追平；
+但「旋钮空间被人为设计成含正确答案」这个不公平性**依然成立**，
+可推广的 G2 结论仍需让 LLM 臂搜真正的代码空间（新推理机制，而非调旋钮）。
+
+#### 五、顺带修了 Gate C 对高效 Solver 的误判
+
+gen5 把 `total_wall` 压到 ~15μs，harness 的 per-case `gate_c_pass` 用纯比值
+（`|1−ratio| ≤ 5%`）把 **15/51 案误判失败**——未记账绝对量只有 0.001~0.002ms，
+是计时固定开销（clock 分辨率、首尾未被 `AccountSolverGap` 覆盖的缝隙）在极小
+总量上的占比放大，不是归因错误。`run_select.py` 的聚合 Gate C 早有绝对下限
+`GATE_C_MIN_UNACCOUNTED_MS=1.0`（「未记账 < 1ms，无可藏成本」），但 harness
+的逐案列没有，两处口径不一致。
+
+修法：把下限提为 Kernel 常量 `kGateCMinUnaccountedMs`（`harness_api.h`，
+与 `kGateCTolerance` 并列，同属闸门定义、改它须走 §11.1），gate_c 判定抽成
+`EvaluateGateC` 纯函数，`gate_c_pass = 比例在容差内 OR（未记账非负且 < 下限）`。
+抽纯函数是为了**确定性地测边界**——真实墙钟落在哪个区间由机器负载决定，
+内联在 `RunOnce` 里时那条下限分支根本测不到。加了 9 条边界断言并做负向核对
+（去掉下限则「下限分支」断言变红）。**Gate C 要抓的是「成本挪进不计费桶」，
+不是「Solver 跑得太快」**；没有这条下限，每个高效 Solver 都会被误判，
+恰好惩罚 RSI 应当奖励的方向。修正后 gen4/gen5 的 `gate_c_pass` 均 51/51 全过，
+`gate_c_pass` 不再出现在代际比较的实质字段差异里。
+
+契约 pin 仍 25 项全绿，断言总数 **895**（harness_test 因首证快照 + EvaluateGateC
+边界从 90 增至 106）。现役更新为 **gen5**。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -1998,20 +2102,20 @@ gen4 的改动是「预算不足时跳过模板」（仍尽量多试）——
 | `docs/rsi-pattern-dgm.md` | DGM 代码级模式拆解，有效（本项目多处参考其 patch 链 / 闸门顺序 / archive 策略） |
 | `docs/rsi-design.md` | **已废弃**：§3–§7 瞄的是演化 GARAgent 的策略分配器，与项目定位不符。§8 的深度协议方法论仍有参考价值 |
 
-代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
+代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **866** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **895** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
-139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10）；**LLM_author 已落地，第 0 代 Solver 由 LLM 写出并通过 Gate A/0/B 与 K2**
+139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
+Solver 的绝对下限以免误判（§15.18）；**LLM_author 已落地，第 0 代 Solver 由 LLM 写出并通过 Gate A/0/B 与 K2**
 （§15.11）；**诊断器与代际比较已落地，第 1 代由第 0 代的测量结果产生，
 代际链闭合**（§15.12）；**前提探针已落地，LLM 诊断臂从 no-op 变成与规则臂行为等价**
-（§15.13）；已跑到第 3 代（一次有效、两次失败，两次失败原因不同），据此补上
-后置条件核对（§15.14）与三条可行性探针（§15.15）。现役仍是 gen1_llm_v2。
-**一个待人决定的问题**：搜索预算 270 比一次有效 Ground 所需的 2277 少 8.4 倍，
-在额度不变的前提下零链案（约 20%）不可达、recall 上限被钉住；
-提额度属 Instance 声明变更，须走 §11.1。
+（§15.13）；已跑到第 5 代——第 1/2 代 no-op（前提被证伪）、第 3 代失败、
+第 4 代 Pareto 改进 −23.4%、**第 5 代经新增的 `spends_after_goal_achieved`
+探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）。现役是 **gen5**。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
-kControl/kRival objection、Ground/Check 的成本归因细化、
-Solver 动态库化（当前 v0 是进程内构造）。
+kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，
+是超出旋钮空间的方向）、诊断器/作者模型分离（当前都是 deepseek-chat）、
+自适应过拟合测量（同一 val 集上多代）。
