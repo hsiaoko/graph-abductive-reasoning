@@ -62,5 +62,7 @@
  "arm": "gen0",
  "diagnoser": null,
  "diagnosis_id": null,
- "schema_note": "evaluation 字段名与 gen1 各条统一（2026-12-23 迁移）。迁移方式是**从 results.tsv 用同一算法重算**而不是改名映射，因此原先缺失的 rec 与 zero_chain_cases 现在是真值而非 None；重算前已与旧记录的 9 个可比量逐项核对一致。"
+ "schema_note": "evaluation 字段名与 gen1 各条统一（2026-12-23 迁移）。迁移方式是**从 results.tsv 用同一算法重算**而不是改名映射，因此原先缺失的 rec 与 zero_chain_cases 现在是真值而非 None；重算前已与旧记录的 9 个可比量逐项核对一致。",
+ "verdict": null,
+ "verdict_note": "第 0 代无父代，因此没有代际判定。"
 }
