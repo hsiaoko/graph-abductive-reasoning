@@ -1,0 +1,110 @@
+#include "rsi/kernel/dlopen_solver.h"
+
+#include <dlfcn.h>
+
+#include <utility>
+#include <vector>
+
+namespace rsi::kernel {
+namespace {
+
+// 主程序侧的包装类。见 dlopen_solver.h 里「关于跨模块释放的说明」。
+//
+// 转发而不复制：Run 的返回值与 identity 都按值传出，
+// 因此包装类不持有任何推理状态，状态全在插件对象里。
+class PluginSolver final : public SolverBase {
+ public:
+  PluginSolver(SolverBase* inner, void (*destroy)(SolverBase*))
+      : inner_(inner), destroy_(destroy) {}
+  ~PluginSolver() override {
+    if (inner_ != nullptr && destroy_ != nullptr) destroy_(inner_);
+  }
+  PluginSolver(const PluginSolver&) = delete;
+  PluginSolver& operator=(const PluginSolver&) = delete;
+
+  Identity identity() const noexcept override { return inner_->identity(); }
+  std::vector<std::unique_ptr<Metric>> MakeMetrics() override {
+    return inner_->MakeMetrics();
+  }
+  Solution Run(SolverApi& api, const Observation& observation) override {
+    return inner_->Run(api, observation);
+  }
+
+ private:
+  SolverBase* inner_;
+  void (*destroy_)(SolverBase*);
+};
+
+using CreateFn = SolverBase* (*)();
+using DestroyFn = void (*)(SolverBase*);
+using VersionFn = const char* (*)();
+
+}  // namespace
+
+DlopenSolverFactory::DlopenSolverFactory(std::string so_path)
+    : so_path_(std::move(so_path)) {}
+
+DlopenSolverFactory::~DlopenSolverFactory() {
+  // 先让所有 Create 出去的包装类析构（它们会调 destroy_），再关库。
+  // 顺序反了就是「库已卸载、还要调它的 destroy」，那是段错误。
+  // 实际上 unique_ptr 的生命周期由调用方管，本析构只负责关库；
+  // destroy_ 指针在关库后失效，因此这里清空它以防误用。
+  destroy_ = nullptr;
+  if (lib_ != nullptr) {
+    dlclose(lib_);
+    lib_ = nullptr;
+  }
+}
+
+std::unique_ptr<SolverBase> DlopenSolverFactory::Create(
+    const std::string& solver_path, std::string* error) {
+  (void)solver_path;  // 一个 factory 对应一个 .so，见头文件注释
+  auto fail = [error](const std::string& msg) {
+    if (error != nullptr) *error = msg;
+    return std::unique_ptr<SolverBase>{};
+  };
+
+  if (lib_ == nullptr) {
+    // RTLD_NOW：加载时就解析全部符号，而不是等到首次调用。
+    // 用 RTLD_LAZY 的话「插件引用了不存在的 Kernel 符号」会推迟到
+    // 运行中途才炸，那时已经跑了一半案例，错误看起来像推理失败。
+    //
+    // RTLD_LOCAL：插件的符号不进全局命名空间。否则两个候选 .so 同时加载时
+    // 会互相覆盖符号，而演化循环里 archive 可能同时持有多个个体。
+    lib_ = dlopen(so_path_.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (lib_ == nullptr) {
+      return fail("dlopen 失败：" + std::string(dlerror() ? dlerror() : "?") +
+                  "（若报 undefined symbol，多半是主程序没加 -rdynamic，"
+                  "或插件自己链了一份 Kernel——见 dlopen_solver.h 的情形 A/B/C）");
+    }
+    dlerror();  // 清掉残留错误，否则下面的 dlerror() 会读到旧值
+  }
+
+  const auto create =
+      reinterpret_cast<CreateFn>(dlsym(lib_, kSolverCreateSymbol));
+  if (create == nullptr) {
+    return fail(std::string("插件未导出 ") + kSolverCreateSymbol +
+                "：" + (dlerror() ? dlerror() : "?"));
+  }
+  destroy_ = reinterpret_cast<DestroyFn>(dlsym(lib_, kSolverDestroySymbol));
+  if (destroy_ == nullptr) {
+    return fail(std::string("插件未导出 ") + kSolverDestroySymbol +
+                "（缺它就得在主程序里 delete 插件分配的对象）");
+  }
+  const auto version_fn =
+      reinterpret_cast<VersionFn>(dlsym(lib_, kSolverVersionSymbol));
+  if (version_fn == nullptr) {
+    return fail(std::string("插件未导出 ") + kSolverVersionSymbol +
+                "（版本号要进 provenance 与缓存 key，不能省）");
+  }
+
+  SolverBase* inner = create();
+  if (inner == nullptr) return fail("rsi_solver_create() 返回 nullptr");
+  version_ = version_fn() != nullptr ? version_fn() : "";
+
+  // 每次 Create 都返回一个新的包装类，但共享同一个已加载的库句柄。
+  // 因此 destroy_ 必须在 factory 析构前一直有效——见析构函数的注释。
+  return std::unique_ptr<SolverBase>(new PluginSolver(inner, destroy_));
+}
+
+}  // namespace rsi::kernel

@@ -1,0 +1,60 @@
+{
+ "generation": 0,
+ "cache_key": "gen0-bf47b28a0b4882bc",
+ "declared_version": "gen0-v1",
+ "content_hash": "bf47b28a0b4882bc",
+ "produced_by": "LLM_author（deepseek-chat，真调用）",
+ "parent": null,
+ "prompt_chars": 25299,
+ "api_digest_chars": 16467,
+ "source_lines": 154,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 300",
+  "scorable_cases": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "mean_entity_coverage": 0.580066,
+  "mean_path_f1": 0.187394,
+  "mean_path_precision": 0.141799,
+  "mean_fitness_cost": 270.941,
+  "total_chains": 752,
+  "budget_exhausted_cases": 37
+ },
+ "first_attempt": {
+  "outcome": "Gate 0 失败",
+  "cause": "契约文档只描述了方法「做什么」，没给真实类型名",
+  "invented_names": {
+   "k::RuleTemplate": "k::Rule",
+   "k::CertifyState": "k::ApplicationState",
+   "k::GroundingState": "k::ApplicationState",
+   "k::EdgeAtom": "k::Atom（body 是 EdgePredicate）",
+   "k::VarId": "std::int32_t",
+   "k::Identity": "SolverBase::Identity（嵌套）",
+   "response.rules": "response.proposed_rules"
+  },
+  "fix": "llm_author.py 新增 api_digest()：从 types.h/language.h/metric.h/solver_api.h 自动抽声明（去注释、去 #include）注入 prompt 的 <api> 段，于是 API 形状永远不可能与头文件漂移"
+ },
+ "behaviour_vs_reference": {
+  "compared_with": [
+   "离线基线（--offline）",
+   "进程内 all 变体"
+  ],
+  "substantive_fields_compared": 23,
+  "substantive_fields_differing": 0,
+  "differing_only_in": [
+   "spent_wall",
+   "reserve_wall",
+   "gate_c_accounted_ratio",
+   "answer_text*"
+  ],
+  "note": "23 个实质字段（cov/f1/precision/recall/chains/claims/k2_ok/各 spent 分量/gate_c_pass/budget_exhausted/fitness_cost 等）逐案完全相同。第 0 代忠实实现了契约 §4 的骨架，即 all 策略（全模板、不截断、不去重），没有自带策略差异——这符合 prompt 里「保守优先于聪明，第一版目标是跑通并合规」。",
+  "claim_text_length_ratio": 5.62,
+  "claim_text_note": "LLM 自选的 claim 文本比基线长 5.62 倍。K1 的结构分量对此免疫（从认证链派生，不经 answer.text），但**只报告**的 narrative_token_f1 与答案长度相关 +0.818（§15.2 ②），因此会被抬高。这正是该指标不进 fitness 的实证理由。"
+ }
+}

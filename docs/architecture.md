@@ -1172,6 +1172,126 @@ Gate C 的比例判据在**分母接近 0 时是噪声**。实测 G3 的负对�
 （负对照 cov 0.0000 vs 现役 0.6322）。Gate C 对它的判定是
 `pass`（走绝对量下限分支，未记账 0.0676 ms）。
 
+### 15.11 LLM_author 落地：第 0 代 Solver 由 LLM 写出并通过全部闸门（2026-12-23）
+
+**这是本项目第一次由 LLM 写 Solver。** 此前全部代码（含手写 v0 与 G1 的
+7 个变体）都是人写的夹具；从这一节起，演化谱系有了第 0 代。
+
+#### 落地的部件（`improver/`）
+
+按 §11，初始 Improver 由人写，且「Improver 不是『输入需求、输出代码』的程序，
+而是 LLM_author 写代码时用的那一整套支架」。本轮落地了其中三项：
+
+| §11 列的支架 | 本轮产物 |
+|---|---|
+| 契约文档 | `improver/contract.md`（9 节，每条禁令都对应一个已踩过的坑） |
+| 沙箱执行器 | `improver/llm_author.py`：prompt 组装 → 结构预检 → Gate A → Gate 0 → 出 `.so` |
+| archive + provenance | `eval/lineage/gen0/`（源码、manifest、LLM 原始输出、record.json） |
+| 诊断器 | **未做**（第 0 代无前驱，无失败轨迹可诊断；第 1 代才需要） |
+
+加载侧：`kernel/src/dlopen_solver.cc` 的 `DlopenSolverFactory`，
+driver 加 `--solver-so` 并以 **`-rdynamic`** 构建。
+
+#### 一个必须遵守的构建约定：主程序 -rdynamic，插件不链 Kernel
+
+三种组合实测：
+
+| | 插件链 Kernel | 主程序 -rdynamic | 结果 |
+|---|---|---|---|
+| A | ✅ | — | 能跑，但**错** |
+| B | ❌ | ✅ | 能跑，且**正确** |
+| C | ❌ | ❌ | dlopen 失败 `undefined symbol` |
+
+A 之所以错：插件里会有一份 Kernel 的**独立副本**——两套符号表、
+两个 `CertificateStore`、两个 `Ledger`。于是 Solver 对话的裁判与 harness
+用来算 K1/K2 的裁判不是同一个对象，它申请到的证书在 harness 那侧查不到，
+R1 与 R3 都失去意义。**而这在编译链接期完全看不出来，A 和 B 都能跑出结果。**
+
+验证 B 成立的方式不是读代码，而是行为比对：dlopen 出来的离线基线与进程内的
+`all` 变体在同一批 100 案上，**23 个实质字段逐案完全相同**
+（cov / f1 / precision / recall / chains / claims / k2_ok / 各 spent 分量 /
+gate_c_pass / budget_exhausted / fitness_cost 等）。若有两份 CertificateStore，
+证书 id 会对不上，chains 与 K2 必然不同。
+
+#### 第 0 代第一次尝试**失败**，而失败指出了一个结构性问题
+
+LLM 发明了 5 个不存在的类型名 + 1 个错字段：
+
+| LLM 写的 | 实际 |
+|---|---|
+| `k::RuleTemplate` | `k::Rule` |
+| `k::CertifyState` / `k::GroundingState` | `k::ApplicationState` |
+| `k::EdgeAtom` | `k::Atom`（body 是 `EdgePredicate`） |
+| `k::VarId` | `std::int32_t` |
+| `k::Identity` | `SolverBase::Identity`（嵌套类型） |
+| `response.rules` | `response.proposed_rules` |
+
+**根因不在模型，在契约文档**：`contract.md` §3 用表格描述了每个方法
+「做什么」与「扣哪个预算分量」，却从没给出**真实的类型名与签名**。
+而 §11 明确要求契约文档包含「Kernel API **形状**」——我写了行为，没写形状，
+LLM 只能猜名字。
+
+修法不是手工补一张 API 表（手写的表必然与头文件漂移，而漂移的后果是
+LLM 照着表写出编不过的代码、错误信息却指向它的代码，看起来像「模型不会写 C++」，
+真因是规格给错了）。修法是 `llm_author.py` 新增 **`api_digest()`**：
+从 `types.h` / `language.h` / `metric.h` / `solver_api.h` **自动抽取**声明
+（去注释、去 `#include` 行），注入 prompt 的 `<api>` 段，共 16,467 字符；
+契约文档讲「为什么与禁止什么」，`<api>` 讲「名字与签名」，
+后者由头文件生成，因此**不可能与 Kernel 漂移**。
+
+`improver/test_llm_author.py` 里有一组回归断言绑定到这次真实失败：
+摘要必须含 LLM 当时需要的 17 个名字，且必须**不含**它发明过的 5 个错名
+（若含，说明抽取把注释也带进来了——而注释里正好提到这些错名，
+会把 LLM 引向同一个错误）。
+
+#### 第 0 代第二次尝试：通过
+
+| | 值 |
+|---|---|
+| Gate A（R3 include 边界，传递性） | ✅ include 树中 `harness_api.h` 出现 0 次 |
+| Gate 0（编译成 `.so`） | ✅ |
+| 源码规模 | 154 行（离线基线 152 行） |
+| prompt | 25,299 字符（契约 7,706 + API 摘要 16,467） |
+| `cache_key` | `gen0-bf47b28a0b4882bc`（内容哈希，非自报版本） |
+
+评测（n=100 seed=3，预算各 300）：
+
+| | 值 |
+|---|---|
+| 可评分案 | 51 |
+| K2 通过 | **51 / 51** |
+| Gate C 通过 | **51 / 51** |
+| mean entity_coverage | 0.580066 |
+| mean path_f1 | 0.187394 |
+| mean path_precision | 0.141799 |
+| mean fitness cost | 270.941 |
+| 总链数 | 752（37 案预算耗尽） |
+
+**它与 naive `all` 策略逐案一致**（23 个实质字段 0 处不同）。
+这符合 prompt 里「保守优先于聪明，第一版目标是跑通并合规，不是拿高分」，
+即第 0 代忠实实现了契约 §4 的骨架而没有自带策略差异。
+差异化应当从第 1 代开始——那时有前驱的统计与失败轨迹可读。
+
+#### 一个顺带的实证：claim 文本长度仍是一个活的漏洞面
+
+LLM 自选的 `claim_text` 是 `"rule baseline_depends_on_0 certifies anchor 2426"`，
+比离线基线的 `"c0_2426 "` 长 **5.62 倍**。
+
+K1 的结构分量对此**免疫**（从认证链派生，不经 `answer.text`，
+这正是 §15.2 ② 改成从 C 派生的目的）。但**只报告**的 `narrative_token_f1`
+与答案长度相关 +0.818，因此会被抬高 5.62 倍长度所带来的分数。
+这是「narrative_token_f1 不进 fitness」那条决定的实证理由——
+它不进 fitness，所以这个漏洞面不影响选择；但它仍会影响任何拿它做的横向比较。
+
+#### G2 现在可判了吗
+
+**仍不可判，但缺的那一半已经补上。** G2 要比较随机臂与 LLM 臂的增益，
+现在 LLM 臂存在了。但只有一代不构成「增益」——需要让 LLM_author 跑多代
+（每代读上一代的统计与失败轨迹），再与随机臂在**相同预算**下比。
+且当前策略空间只有 144 个格点、可穷尽，随机臂已拿到 100% 的可用增益，
+所以 G2 的对照必须建在**代码空间**上（LLM 改的是 `.cc`，不是四个旋钮），
+否则比的还是「旋钮空间小到不需要 LLM」。
+
 ---
 
 ## 16. 文档状态
@@ -1187,11 +1307,12 @@ Gate C 的比例判据在**分母接近 0 时是噪声**。实测 G3 的负对�
 
 代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（23 项检查 / **695** 条断言，全绿）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（24 项检查 / **751** 条断言，全绿）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
-139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），
-不再是阻塞项。剩下的前置是 LLM_author（G2 的另一半）与合成图 loader。
+139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10）；**LLM_author 已落地，第 0 代 Solver 由 LLM 写出
+并通过 Gate A/0/B 与 K2**（§15.11）。剩下的前置是诊断器（第 1 代需要）
+与合成图 loader（提供 A⁻）。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、Ground/Check 的成本归因细化、

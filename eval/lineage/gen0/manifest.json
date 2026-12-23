@@ -1,0 +1,23 @@
+{
+ "gen": 0,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen0b/solver.cc",
+ "so_path": "/tmp/gen0b/solver.so",
+ "content_hash": "bf47b28a0b4882bc",
+ "declared_version": "gen0-v1",
+ "diagnosis": "",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen0b/solver.so /tmp/gen0b/solver.cc",
+ "api_digest_chars": 16467,
+ "prompt_chars": 25299,
+ "cache_key": "gen0-bf47b28a0b4882bc"
+}

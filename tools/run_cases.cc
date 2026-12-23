@@ -30,6 +30,7 @@
 #include "rsi/kernel/graph_ir.h"
 #include "rsi/kernel/guidance_cache.h"
 #include "rsi/kernel/harness.h"
+#include "rsi/kernel/dlopen_solver.h"
 #include "rsi/solver/variants.h"
 
 namespace {
@@ -87,6 +88,9 @@ struct Options {
   // 那测的是我手写的这几个点好不好，不是搜索空间有没有坡度。
   std::string policy_spec;
 
+  // 动态库 Solver 的路径（LLM_author 的产物）。非空时优先于 --solver/--policy。
+  std::string solver_so;
+
   // 只跑这个文件里列出的 case_id（每行一个）。
   //
   // 选择循环要求 val 与 test **不相交**，且 test 全程只评一次、
@@ -108,6 +112,7 @@ void Usage(const char* argv0) {
                "      [--limit-certificate X] [--limit-model-call X]\n"
                "      [--truncate-answer N]\n"
                "      [--policy beam_cap=4,dedup_by_head=1,max_templates=3]\n"
+               "      [--solver-so PATH]\n"
                "      [--case-ids-file PATH]\n"
                "      Solver 变体名见 rsi::solver::VariantNames()\n",
                argv0);
@@ -170,6 +175,9 @@ bool ParseArgs(int argc, char** argv, Options* o) {
       if ((v = need(&i)) == nullptr) return false;
       o->truncate_answer =
           static_cast<std::size_t>(std::strtoull(v, nullptr, 10));
+    } else if (a == "--solver-so") {
+      if ((v = need(&i)) == nullptr) return false;
+      o->solver_so = v;
     } else if (a == "--policy") {
       if ((v = need(&i)) == nullptr) return false;
       o->policy_spec = v;
@@ -500,10 +508,28 @@ int main(int argc, char** argv) {
 
   const k::DefaultHarness::SharedGraph graphs(&ir);
   k::DefaultHarness harness(&graphs, channel.get());
-  // --policy 优先于 --solver：两者都在回答「跑哪个 Solver」，
-  // 同时给时静默选一个会让日志里的变体名与实际行为不符。
+  // 三者都在回答「跑哪个 Solver」，优先级 so > policy > 注册名。
+  // 同时给多个时**必须报错**而不是静默选一个：静默选择会让日志里的
+  // 变体名与实际跑的东西不符，而分数看起来完全正常。
+  const int given = (opt.solver_so.empty() ? 0 : 1) +
+                    (opt.policy_spec.empty() ? 0 : 1) +
+                    (opt.solver == "v0" ? 0 : 1);
+  if (given > 1) {
+    std::fprintf(stderr,
+                 "--solver-so / --policy / --solver 只能给一个（给了 %d 个）\n",
+                 given);
+    return 2;
+  }
+  std::unique_ptr<k::SolverFactory> factory_ptr;
   VariantFactory factory(opt.solver);
   std::string canonical = opt.solver;
+  std::unique_ptr<k::DlopenSolverFactory> dlopen_factory;
+  if (!opt.solver_so.empty()) {
+    dlopen_factory = std::make_unique<k::DlopenSolverFactory>(opt.solver_so);
+    factory_ptr = std::move(dlopen_factory);
+    // 名字在加载后才知道（插件自报），先用文件名占位。
+    canonical = "so:" + opt.solver_so;
+  }
   if (!opt.policy_spec.empty()) {
     rsi::solver::Policy parsed;
     if (!ParsePolicySpec(opt.policy_spec, &parsed, &error)) {
@@ -512,6 +538,7 @@ int main(int argc, char** argv) {
     }
     canonical = CanonicalPolicyName(parsed);
     factory = VariantFactory(canonical, parsed);
+    factory_ptr.reset();
     std::fprintf(stderr, "策略：%s → %s\n", opt.policy_spec.c_str(),
                  canonical.c_str());
   }
@@ -593,7 +620,10 @@ int main(int argc, char** argv) {
     return 1;
   }
   out << "# tools/run_cases.cc 的输出。逐案一行，字段名见下方表头行。\n"
-      << "# solver=" << canonical << "  seed=" << opt.seed
+      << "# solver=" << (dlopen_factory != nullptr
+                             ? ("so:" + dlopen_factory->loaded_version())
+                             : canonical)
+      << "  seed=" << opt.seed
       << "  sample=" << (opt.sample == 0 ? "all" : std::to_string(opt.sample))
       << "  budget_scale=" << opt.budget_scale
       << "  cold=" << (opt.cold ? 1 : 0)
@@ -678,8 +708,9 @@ int main(int argc, char** argv) {
       continue;
     }
 
+    k::SolverFactory& used = factory_ptr != nullptr ? *factory_ptr : factory;
     const k::RunResult r =
-        harness.RunOnce(instance, objective, factory, opt.solver, opt.cold);
+        harness.RunOnce(instance, objective, used, canonical, opt.cold);
     const std::optional<k::FitnessKey> fit = harness.ComposeFitness(r, objective);
     ++ran;
     if (r.contract.contract_satisfied) ++k2_pass;
