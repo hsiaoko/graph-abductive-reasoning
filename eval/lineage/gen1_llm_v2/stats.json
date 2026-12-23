@@ -1,0 +1,76 @@
+{
+ "cases_total": 100,
+ "cases_scorable": 51,
+ "cases_failed": 0,
+ "cases_excluded": 49,
+ "k2_pass": 51,
+ "k2_violations": [],
+ "gate_c_pass": 51,
+ "budget_exhausted": 37,
+ "mean_entity_coverage": 0.514706,
+ "mean_path_f1": 0.37451,
+ "mean_path_precision": 0.401961,
+ "mean_path_recall": 0.356209,
+ "mean_certified_target_coverage": 0.803922,
+ "mean_fitness_cost": 219.078,
+ "matches_reference_path": 0,
+ "chains_total": 41,
+ "chains_mean": 0.8,
+ "chains_max": 1,
+ "cases_with_zero_chains": 10,
+ "chain_count_histogram": {
+  "0": 10,
+  "1": 41
+ },
+ "slot_pattern_histogram": {
+  "000": 9,
+  "0000": 1,
+  "0011": 9,
+  "011": 27,
+  "0111": 5
+ },
+ "per_slot_hit_rate": {
+  "0": {
+   "hit": 0,
+   "total": 51,
+   "rate": 0.0
+  },
+  "1": {
+   "hit": 32,
+   "total": 51,
+   "rate": 0.6275
+  },
+  "2": {
+   "hit": 41,
+   "total": 51,
+   "rate": 0.8039
+  },
+  "3": {
+   "hit": 14,
+   "total": 15,
+   "rate": 0.9333
+  }
+ },
+ "spent": {
+  "graph_op": 10609.0,
+  "model_call": 51.0,
+  "predicate_eval": 339.0,
+  "certificate": 41.0,
+  "invalidation": 0.0
+ },
+ "reserve_spent": {
+  "predicate_eval": 41.0,
+  "certificate": 92.0,
+  "wall_ms": 1.129
+ },
+ "wall_ms_total": 336.25,
+ "phase_wall_ms": {
+  "ground": 334.18,
+  "certify": 0.19,
+  "assemble": 0.09,
+  "finalize": 0.36,
+  "solver_side": 1.18
+ },
+ "answer_text_chars": 1996,
+ "answer_text_truncated_cases": 0
+}

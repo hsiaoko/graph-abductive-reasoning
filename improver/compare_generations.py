@@ -34,6 +34,9 @@ import os
 import statistics as st
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import premises as premise_lib  # noqa: E402  同目录模块
+
 csv.field_size_limit(10**9)
 
 # 参与比对的实质字段。**刻意排除**墙钟类（wall_ms / kernel_wall_ms /
@@ -98,6 +101,48 @@ def better(a, b):
     if a["entity_coverage"] != b["entity_coverage"]:
         return a["entity_coverage"] > b["entity_coverage"]
     return a["cost"] < b["cost"]
+
+
+def verify_mechanism(expected_changes, cases_path, guidance_path, child_results):
+    """核对 issue 声称的**后置条件**是否真的发生。
+
+    与 depends_on_premises 的分工：后者是「我假设什么为真」（在生成前核对），
+    本函数是「我声称会让什么变成真」（在评测后核对）。
+
+    为什么必须有这一步：分数变化与机制生效是两件事。一个改动可能
+    (a) 机制生效且分数变好——真正的改进；
+    (b) 机制没生效、分数也没变——no-op，由 is_no_op 抓；
+    (c) 机制没生效、分数却因**别的原因**变了——最危险的一类，
+        它会把改进归因到错误的改动上，谱系里于是留下一条假因果。
+    is_no_op 只能抓 (b)，抓不到 (c)。后置条件核对同时覆盖 (b) 与 (c)。
+    """
+    if not expected_changes:
+        return {"checked": False, "reason": "issue 未声明后置条件"}
+    probes = premise_lib.all_probes(cases_path, guidance_path, child_results)
+    by_id = {p.id: p for p in probes}
+    rows = []
+    all_ok = True
+    for e in expected_changes:
+        pid = e.get("id")
+        want = e.get("expected_holds")
+        p = by_id.get(pid)
+        if p is None:
+            rows.append({"id": pid, "expected": want, "actual": None,
+                         "ok": False, "note": "探针清单里没有这个 id"})
+            all_ok = False
+            continue
+        ok = (p.holds == want)
+        # holds 为 None（分布类事实）不能被当作后置条件：
+        # 它没有真假，声称它「翻转」是无意义的。
+        if p.holds is None:
+            ok = False
+        rows.append({"id": pid, "expected": want, "actual": p.holds,
+                     "value": p.value, "ok": ok,
+                     "note": ("holds 为 None，分布类事实不能当后置条件"
+                              if p.holds is None else "")})
+        if not ok:
+            all_ok = False
+    return {"checked": True, "all_confirmed": all_ok, "details": rows}
 
 
 def compare(parent_path, child_path):
@@ -176,9 +221,33 @@ def main():
     ap.add_argument("--parent", required=True)
     ap.add_argument("--child", required=True)
     ap.add_argument("--out", default="")
+    ap.add_argument("--diagnosis", default="",
+                    help="产出该子代的诊断 JSON；给了就核对它声称的后置条件")
+    ap.add_argument("--cases", default="", help="case IR，核对后置条件时需要")
+    ap.add_argument("--guidance", default="", help="guidance 缓存，同上")
     args = ap.parse_args()
 
     result = compare(args.parent, args.child)
+
+    if args.diagnosis and "error" not in result:
+        with open(args.diagnosis, encoding="utf-8") as f:
+            diag = json.load(f)
+        epc = (diag.get("issue") or {}).get("expected_premise_changes") or []
+        if args.cases and args.guidance:
+            result["mechanism"] = verify_mechanism(
+                epc, args.cases, args.guidance, args.child)
+            result["mechanism"]["issue_id"] = (diag.get("issue") or {}).get("id")
+            # 机制未确认时，即使分数变好也不能记为这一代的功劳：
+            # 那属于 compare 里的 (c) 类，会把改进归因到错误的改动上。
+            if (result.get("verdict") == "accept"
+                    and result["mechanism"].get("checked")
+                    and not result["mechanism"].get("all_confirmed")):
+                result["verdict"] = "reject"
+                result["reason"] = "mechanism_not_confirmed"
+        else:
+            result["mechanism"] = {
+                "checked": False,
+                "reason": "未提供 --cases/--guidance，无法重算探针"}
     text = json.dumps(result, ensure_ascii=False, indent=1)
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -212,6 +281,32 @@ def main():
     pr = result["paired"]
     print(f"  逐案配对（{pr['n']} 案）：W={pr['wins']} L={pr['losses']} "
           f"T={pr['ties']}", file=sys.stderr)
+    mech = result.get("mechanism")
+    if mech:
+        if mech.get("checked"):
+            mark = "✅ 全部确认" if mech.get("all_confirmed") else "❌ 未确认"
+            print(f"  机制后置条件（issue {mech.get('issue_id')}）：{mark}",
+                  file=sys.stderr)
+            for d in mech.get("details", []):
+                print(f"    {d['id']}: 期望 holds={d['expected']} "
+                      f"实测 holds={d['actual']} "
+                      f"{'✓' if d['ok'] else '✗'} {d.get('note', '')}",
+                      file=sys.stderr)
+            if not mech.get("all_confirmed"):
+                # 只在**真的因机制未确认而降级**时才说「假因果」。
+                # 若已经是 no_op_change，分数根本没变，说「分数变好」是错的，
+                # 而错误的提示会把排查引向不存在的问题。
+                if result["reason"] == "mechanism_not_confirmed":
+                    print("  → 分数变好但声称的机制没发生，属「假因果」，"
+                          "已由 accept 降级为 reject(mechanism_not_confirmed)",
+                          file=sys.stderr)
+                else:
+                    print(f"  → 机制未确认，但本轮判定已是 "
+                          f"{result['reason']}（更早的判据先命中），"
+                          "不再改判", file=sys.stderr)
+        else:
+            print(f"  机制后置条件：未核对（{mech.get('reason')}）",
+                  file=sys.stderr)
     print(text)
     return 0
 

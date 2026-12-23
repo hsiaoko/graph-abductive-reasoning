@@ -424,6 +424,20 @@ def runtime_probes(results_path):
         if_false="每案链数已接近 1，去重与 beam 上限都没有作用空间。",
         source="评测结果的 chains 列"))
 
+    # 有没有「跑了但零产出」的案。单独一条，因为它是可被修复的**目标状态**：
+    # 诊断若声称「我的改动能消掉零链案」，就需要一条能翻转的探针来核对。
+    # zero_chain_cases_exhaust_budget 只说「零链案的预算是耗尽的」，
+    # 零链案数为 0 时它空转为真，无法当作后置条件。
+    probes.append(Probe(
+        "has_zero_chain_cases",
+        "存在跑了但产出 0 条链的可评分案",
+        {"zero_chain_cases": len(zero), "scorable": n,
+         "fraction": round(len(zero) / n, 4)},
+        holds=(len(zero) > 0),
+        if_true="有案例在预算内什么都没产出，recall 与 entity_coverage 被系统性压低。",
+        if_false="每个可评分案都至少产出一条链。",
+        source="评测结果的 chains 列"))
+
     k2_bad = [r for r in rows if r.get("k2_violations")]
     probes.append(Probe(
         "k2_all_pass",

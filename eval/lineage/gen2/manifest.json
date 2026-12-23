@@ -1,0 +1,24 @@
+{
+ "gen": 2,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen2/solver.cc",
+ "so_path": "/tmp/gen2/solver.so",
+ "content_hash": "a03c05ed2526ec6e",
+ "declared_version": "gen2-v1",
+ "diagnosis": "诊断：\n1. 零链案的 spent_graph_op 恰好为 270、spent_certificate=0，说明预算在 Ground 阶段被烧光，Certify/Assemble 从未被调用。\n2. 根本原因是 anchor×rule 双层循环对每个模板都无条件 Ground，且 `BindHeadFromFacts` 只对 head 标签匹配的模板才产生有效绑定；不匹配的模板仍会 Ground 并消耗大量 graph_op。\n3. 模板顺序由 guidance 返回，可能把无关模板排前，导致有效模板的 Ground 被预算饿死。\n4. 改动：在调用 Ground 前，按「head 标签是否出现在 observation.facts 中」以及「antecedent 中正边标签在 facts 中出现的数量」对 rules 排序，让最可能产出 kLocallyChecked 的模板先 Ground；不改变 Ground/Certify/Assemble 语义、不新增裁决逻辑、不改预算。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen2/solver.so /tmp/gen2/solver.cc",
+ "diagnosis_path": "eval/lineage/gen1_llm_v2/diagnosis.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 41349,
+ "cache_key": "gen2-a03c05ed2526ec6e"
+}

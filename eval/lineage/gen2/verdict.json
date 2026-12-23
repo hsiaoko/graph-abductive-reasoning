@@ -1,0 +1,53 @@
+{
+ "verdict": "reject",
+ "reason": "no_op_change",
+ "is_no_op": true,
+ "parent_aggregate": {
+  "path_f1": 0.37450980392156863,
+  "entity_coverage": 0.5147060588235294,
+  "cost": 219.07843137254903,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.37450980392156863,
+  "entity_coverage": 0.5147060588235294,
+  "cost": 219.07843137254903,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": 0.0,
+  "entity_coverage": 0.0,
+  "cost": 0.0
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 0,
+  "ties": 51,
+  "win_cases": [],
+  "loss_cases": []
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {},
+ "text_fields_differing": {},
+ "substantive_fields_compared": 38,
+ "mechanism": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "has_zero_chain_cases",
+    "expected": false,
+    "actual": true,
+    "value": {
+     "zero_chain_cases": 10,
+     "scorable": 51,
+     "fraction": 0.1961
+    },
+    "ok": false,
+    "note": ""
+   }
+  ],
+  "issue_id": "budget-starved-zero-chain-cases"
+ }
+}

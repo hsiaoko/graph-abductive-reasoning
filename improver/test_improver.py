@@ -355,6 +355,76 @@ def main():
                 expect(rid in dg.RULE_PREMISE_DEPS,
                        f"规则 {rid} 在 RULE_PREMISE_DEPS 里有登记")
 
+        # --- 14. 机制后置条件核对 ----------------------------------------
+        #
+        # 与 depends_on_premises 的分工：后者是「我假设什么为真」（生成前核对），
+        # 后置条件是「我声称会让什么变成真」（评测后核对）。
+        # 缺了后者就抓不到最危险的一类：机制没生效、分数却因别的原因变了，
+        # 于是改进被归因到错误的改动上，谱系里留下一条假因果。
+        cases = os.path.join(ROOT, "data", "finreflectkg", "cases.tsv")
+        guid = os.path.join(ROOT, "eval", "baselines",
+                            "g1_offline_guidance.tsv")
+        g0res = os.path.join(ROOT, "eval", "lineage", "gen0", "results.tsv")
+        g1res = os.path.join(ROOT, "eval", "lineage", "gen1_llm_v2",
+                             "results.tsv")
+        g2res = os.path.join(ROOT, "eval", "lineage", "gen2", "results.tsv")
+        if os.path.exists(cases) and os.path.exists(g1res):
+            # 正向：gen1 的去重确实让两条前提翻转
+            epc_ok = [{"id": "multiple_chains_per_target",
+                       "expected_holds": False},
+                      {"id": "precision_is_the_short_side",
+                       "expected_holds": False}]
+            m = cg.verify_mechanism(epc_ok, cases, guid, g1res)
+            expect(m["checked"] and m["all_confirmed"],
+                   "gen1 声称的两条后置条件都在其结果上确认")
+
+            # 负向：gen2 声称消掉零链案，实际是 no-op，零链案仍在
+            if os.path.exists(g2res):
+                m2 = cg.verify_mechanism(
+                    [{"id": "has_zero_chain_cases", "expected_holds": False}],
+                    cases, guid, g2res)
+                expect(m2["checked"] and not m2["all_confirmed"],
+                       "gen2 声称「零链案消失」未被确认（它是 no-op，10 案仍零链）")
+                expect(m2["details"][0]["actual"] is True,
+                       "实测 has_zero_chain_cases 仍为 True")
+
+            # 声明清单外的 id → 不算确认（发明后置条件与发明前提同样不可核对）
+            m3 = cg.verify_mechanism([{"id": "no_such_probe",
+                                       "expected_holds": True}],
+                                     cases, guid, g1res)
+            expect(m3["checked"] and not m3["all_confirmed"]
+                   and m3["details"][0]["actual"] is None,
+                   "声明清单外的后置条件 → 判未确认，actual 为 None")
+
+            # holds 为 None 的分布类事实不能当后置条件（它没有真假）
+            m4 = cg.verify_mechanism([{"id": "slot_count_distribution",
+                                       "expected_holds": True}],
+                                     cases, guid, g1res)
+            expect(not m4["all_confirmed"] and
+                   "不能当后置条件" in m4["details"][0]["note"],
+                   "分布类事实（holds=None）被拒绝当后置条件并说明原因")
+
+            # 未声明后置条件 → checked=False，不假装核对过
+            m5 = cg.verify_mechanism([], cases, guid, g1res)
+            expect(m5["checked"] is False and "未声明" in m5["reason"],
+                   "未声明后置条件时报「未核对」，不静默当成通过")
+        else:
+            print("  SKIP  数据集或谱系结果不可用，跳过机制核对测试")
+
+        # --- 15. 规则臂也必须声明后置条件（两臂严格程度要一致）------------
+        for rid, epc in dg.RULE_EXPECTED_CHANGES.items():
+            if rid in ("slot-imbalance", "no-issue-found"):
+                expect(epc == [], f"规则 {rid} 的后置条件为空是刻意的")
+                continue
+            expect(len(epc) > 0, f"规则 {rid} 声明了后置条件")
+            ids = {p.id for p in ps} if 'ps' in dir() else None
+            if ids:
+                expect(all(e["id"] in ids for e in epc),
+                       f"规则 {rid} 的后置条件 id 都在探针清单里")
+                expect(all(isinstance(e.get("expected_holds"), bool)
+                           for e in epc),
+                       f"规则 {rid} 的 expected_holds 都是布尔值")
+
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
     print(f"（{g_checks} 项断言，失败 {g_failures} 项）")

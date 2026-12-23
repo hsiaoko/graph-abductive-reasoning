@@ -204,6 +204,35 @@ RULE_PREMISE_DEPS = {
 }
 
 
+# 规则版各 issue 的**后置条件**：改动生效后哪条前提应当翻转。
+# 与 RULE_PREMISE_DEPS 一样，规则臂也要声明并接受同一条核对，
+# 否则两个臂的严格程度不一致，对照实验的结论会被这个不对称污染。
+RULE_EXPECTED_CHANGES = {
+    # 去重生效后每案最多一条链 → multiple_chains_per_target 应翻转为 False，
+    # 且 precision 短板应消失 → precision_is_the_short_side 翻转为 False。
+    "over-generation": [
+        {"id": "multiple_chains_per_target", "expected_holds": False,
+         "why": "按 head 去重后每个目标只留一条链，chains_max 应为 1"},
+        {"id": "precision_is_the_short_side", "expected_holds": False,
+         "why": "precision 抬上来后不再是 recall 的一半以下"},
+    ],
+    "budget-misallocation": [
+        {"id": "has_zero_chain_cases", "expected_holds": False,
+         "why": "预算重新分配后不应再有跑完却零产出的案"},
+    ],
+    "zero-yield-cases": [
+        {"id": "has_zero_chain_cases", "expected_holds": False,
+         "why": "零链案是本 issue 的直接目标"},
+    ],
+    "slot-imbalance": [],
+    "k2-violation": [
+        {"id": "k2_all_pass", "expected_holds": True,
+         "why": "合规性修好后 K2 应全过"},
+    ],
+    "no-issue-found": [],
+}
+
+
 def rule_diagnosis(stats, samples):
     issues = []
 
@@ -433,6 +462,10 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
   "evidence": {{"键": "从 stats/samples 里取的值"}},
   "hypothesized_cause": "机制层面的原因，指向源码里的具体位置",
   "depends_on_premises": ["从 <premises> 的 id 里选，列出你的因果假设所依赖的前提"],
+  "expected_premise_changes": [
+    {{"id": "从 <premises> 的 id 里选", "expected_holds": true 或 false,
+      "why": "为什么你的改动会让这条前提翻转"}}
+  ],
   "proposed_change": "一处、且只有一处改动。同时改多处会让归因失效",
   "must_not_change": ["这一条改动不得触碰的东西"],
   "expected_effect": "预期哪个指标往哪个方向变，量级多少"
@@ -442,6 +475,22 @@ K1/K2 的定义与阈值、预算额度、Instance 声明、golden 的任何内�
 它会被程序逐条核对：任何一条被选中却实测「❌ 不成立」的前提，
 都会让这条 issue 被驳回并重试。留空表示你认为因果假设不依赖任何可核对的前提
 ——那会被记为 unverifiable，同样不采纳。
+
+`expected_premise_changes` 是**后置条件**：你的改动若真的生效，
+哪几条前提应当翻转。它与 depends_on_premises 的分工是——
+后者是「我假设什么为真」，前者是「我声称会让什么变成真」。
+评测之后会重算探针并核对；没翻转就说明**声称的机制没有发生作用**，
+即使分数因为别的原因变了也不算这一代的功劳。
+
+⚠ 声明 depends_on_premises 里某条为「✅ 成立」**不等于**它支持你的改法。
+第 2 代就栽在这里：它声明依赖 `all_templates_share_head`（成立），
+并提议「按 head 标签与前件标签对 observation.facts 的匹配度排序模板」——
+而这条前提成立恰恰意味着 16 个模板的 head 标签**全同**，
+排序键的第一个分量是常数；observation.facts 里只有 goal condition 那一条边，
+与任何模板的前件关系交集为空，第二个分量也是常数。
+排序键恒定 → 稳定排序保持原序 → **整代是 no-op**。
+所以：如果你的改动依赖「某些东西彼此不同」，必须先确认它们真的不同；
+一条成立的前提可能正是**否证**你改法的那一条。
 
 要求：
 - symptom 必须引用具体数值，不得写「表现不佳」这类无法核对的话。
@@ -507,6 +556,18 @@ def validate_issue(issue):
     for k in ("evidence", "must_not_change"):
         if k not in issue:
             problems.append(f"缺 {k}")
+    epc = issue.get("expected_premise_changes")
+    if not isinstance(epc, list) or not epc:
+        problems.append("expected_premise_changes 缺失或为空"
+                        "（没有后置条件就无法核对「声称的机制是否真的发生」）")
+    else:
+        for e in epc:
+            if not isinstance(e, dict) or "id" not in e or "expected_holds" not in e:
+                problems.append(f"expected_premise_changes 的项格式不对：{e}")
+                break
+            if not isinstance(e.get("expected_holds"), bool):
+                problems.append("expected_holds 必须是布尔值")
+                break
     dep = issue.get("depends_on_premises")
     if not isinstance(dep, list) or not dep:
         problems.append("depends_on_premises 缺失或为空（留空即 unverifiable，"
@@ -566,6 +627,8 @@ def main():
         out["attempts"] = 1
         out["issue"].setdefault("depends_on_premises",
                                 RULE_PREMISE_DEPS.get(out["issue"]["id"], []))
+        out["issue"].setdefault("expected_premise_changes",
+                                RULE_EXPECTED_CHANGES.get(out["issue"]["id"], []))
     else:
         api_key = (os.environ.get("DEEPSEEK_API_KEY")
                    or os.environ.get("DASHSCOPE_API_KEY"))

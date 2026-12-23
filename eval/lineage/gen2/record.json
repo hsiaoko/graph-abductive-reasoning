@@ -1,0 +1,119 @@
+{
+ "generation": 2,
+ "arm": "gen2",
+ "diagnoser": "LLM 诊断器 + 前提探针校验",
+ "diagnosis_id": "budget-starved-zero-chain-cases",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_declared_premises": [
+  "zero_chain_cases_exhaust_budget",
+  "budget_binds",
+  "template_var_types_unconstrained",
+  "single_anchor_per_case",
+  "all_templates_share_head",
+  "obs_fact_label_equals_goal",
+  "anchor_is_fact_object",
+  "single_goal_condition",
+  "no_guidance_fallback",
+  "k2_all_pass",
+  "gate_c_all_pass"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "zero_chain_cases_exhaust_budget",
+   "budget_binds",
+   "template_var_types_unconstrained",
+   "single_anchor_per_case",
+   "all_templates_share_head",
+   "obs_fact_label_equals_goal",
+   "anchor_is_fact_object",
+   "single_goal_condition",
+   "no_guidance_fallback",
+   "k2_all_pass",
+   "gate_c_all_pass"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_attempts": 1,
+ "diagnosis_refutations": [],
+ "cache_key": "gen2-a03c05ed2526ec6e",
+ "declared_version": "gen2-v1",
+ "content_hash": "a03c05ed2526ec6e",
+ "source_lines": 251,
+ "parent": "gen1_llm_v2",
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.37451,
+  "cov": 0.514706,
+  "prec": 0.401961,
+  "rec": 0.356209,
+  "cost": 219.078,
+  "chains": 41,
+  "zero_chain_cases": 10,
+  "budget_exhausted": 37,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 300"
+ },
+ "stability_check_other_seed": {
+  "seed": 11,
+  "note": "不参与选择，只报稳定性；用它做选择就是另一种 val 过拟合",
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "paired_wlt": [
+   0,
+   0,
+   55
+  ]
+ },
+ "verdict": {
+  "verdict": "reject",
+  "reason": "no_op_change",
+  "is_no_op": true,
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": 0.0
+  }
+ },
+ "paired_wlt": [
+  0,
+  0,
+  51
+ ],
+ "substantive_fields_differing": {},
+ "mechanism_check": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "has_zero_chain_cases",
+    "expected": false,
+    "actual": true,
+    "value": {
+     "zero_chain_cases": 10,
+     "scorable": 51,
+     "fraction": 0.1961
+    },
+    "ok": false,
+    "note": ""
+   }
+  ],
+  "issue_id": "budget-starved-zero-chain-cases"
+ },
+ "root_cause_of_no_op": {
+  "summary": "诊断的因果假设**是对的**（已用 370 倍预算独立证实），但提议的改法无效。",
+  "diagnosis_was_correct": "10 个零链案在 limit 放大到 100000 后**全部**产出链（cov 0.650 / f1 0.490，每案需 2277–5471 graph_op，而预算只有 270），所以「预算饿死」确实是成因，不是「无可用模板」。",
+  "why_the_fix_was_a_no_op": "提议的排序键有两个分量：head 标签与 observation.facts 中边标签的匹配、以及模板前件标签能在 observation.facts 里找到同标签边的数量。实测两个分量在 16 个模板上都是**常数**：(1) 全部模板 head 都是 discloses，与 facts 里的标签恒匹配 → 都 +1000；(2) 16 个模板的前件是 depends_on / negatively_impacts / subject_to / impacted_by / has_stake_in / increase / introduces / face 八种关系，与 facts 里唯一出现的 discloses **交集为空** → 都 +0。排序键恒定 → 稳定排序保持原序 → 整代 no-op。",
+  "the_blind_spot": "all_templates_share_head 这条前提**已经在探针清单里、实测成立、而且诊断主动声明依赖了它**。但 refute() 只查 holds == False，查不出「一条成立的前提恰好否证了自己的改法」。即：声明真前提 ≠ 该前提支持你的改动。",
+  "fix_applied": "issue 增加 expected_premise_changes（后置条件：改动生效后哪条前提应翻转），评测后重算探针核对。gen1 的两条后置条件确认通过；gen2 声称的「零链案消失」未被确认（has_zero_chain_cases 仍为 True）。机制未确认而分数变好时判 reject(mechanism_not_confirmed)，因为那属「假因果」——把改进归因到错误的改动上。"
+ }
+}
