@@ -47,7 +47,9 @@
   "cost": 219.078,
   "chains": 41,
   "zero_chain_cases": 10,
-  "budget_exhausted": 37
+  "budget_exhausted": 37,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 300"
  },
  "verdict_vs_gen0": {
   "verdict": "accept",

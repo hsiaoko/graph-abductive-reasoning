@@ -14,17 +14,19 @@
   "0": true
  },
  "evaluation": {
-  "sample": "n=100 seed=3（val 口径）",
-  "budget": "graph_op/certificate/predicate_eval 各 300",
-  "scorable_cases": 51,
+  "scorable": 51,
   "k2_pass": 51,
   "gate_c_pass": 51,
-  "mean_entity_coverage": 0.580066,
-  "mean_path_f1": 0.187394,
-  "mean_path_precision": 0.141799,
-  "mean_fitness_cost": 270.941,
-  "total_chains": 752,
-  "budget_exhausted_cases": 37
+  "f1": 0.187394,
+  "cov": 0.580066,
+  "prec": 0.141799,
+  "rec": 0.480392,
+  "cost": 270.941,
+  "chains": 752,
+  "zero_chain_cases": 10,
+  "budget_exhausted": 37,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 300"
  },
  "first_attempt": {
   "outcome": "Gate 0 失败",
@@ -56,5 +58,9 @@
   "note": "23 个实质字段（cov/f1/precision/recall/chains/claims/k2_ok/各 spent 分量/gate_c_pass/budget_exhausted/fitness_cost 等）逐案完全相同。第 0 代忠实实现了契约 §4 的骨架，即 all 策略（全模板、不截断、不去重），没有自带策略差异——这符合 prompt 里「保守优先于聪明，第一版目标是跑通并合规」。",
   "claim_text_length_ratio": 5.62,
   "claim_text_note": "LLM 自选的 claim 文本比基线长 5.62 倍。K1 的结构分量对此免疫（从认证链派生，不经 answer.text），但**只报告**的 narrative_token_f1 与答案长度相关 +0.818（§15.2 ②），因此会被抬高。这正是该指标不进 fitness 的实证理由。"
- }
+ },
+ "arm": "gen0",
+ "diagnoser": null,
+ "diagnosis_id": null,
+ "schema_note": "evaluation 字段名与 gen1 各条统一（2026-12-23 迁移）。迁移方式是**从 results.tsv 用同一算法重算**而不是改名映射，因此原先缺失的 rec 与 zero_chain_cases 现在是真值而非 None；重算前已与旧记录的 9 个可比量逐项核对一致。"
 }
