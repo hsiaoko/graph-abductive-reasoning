@@ -451,9 +451,40 @@ def main():
                   pm.budget_sufficiency_probes(scaled, 270.0)}
             b = bp.get("budget_sufficient_for_productive_ground")
             expect(b is not None and b.holds is False,
-                   "预算 270 < 所需 2277 → 判「不足以完成一次有效 Ground」")
-            expect(b.value["shortfall_factor"] > 5.0,
-                   f"缺口倍数被算出来（{b.value['shortfall_factor']}×）")
+                   "预算 270 < 单个有效模板所需 953 → 判「不足以完成一次有效 Ground」")
+            # 判定依据必须是**单模板**扫描，不是案级总量。
+            # 案级总量含全部不产出模板的开销，是单模板需求的上界；
+            # 拿上界当最小需求会把缺口算大（第一版报 8.43×，实际 3.53×），
+            # 在真实需求低于预算时会给出**相反**的错误结论。
+            expect(b.value["verdict_basis"] == "单模板递增扫描",
+                   f"判定依据是单模板扫描（实得 {b.value['verdict_basis']}）")
+            expect(b.value["needed_per_template"] is not None and
+                   abs(b.value["needed_per_template"] - 953.4) < 0.5,
+                   f"单模板需求 = {b.value['needed_per_case'] if 'needed_per_case' in b.value else b.value['needed_per_template']}"
+                   "（第 2 个模板首次出链，增量 9534 / 10 案）")
+            expect(b.value["shortfall_factor"] < 4.0 and
+                   b.value["shortfall_factor"] > 3.0,
+                   f"缺口倍数用单模板口径算出 = {b.value['shortfall_factor']}×"
+                   "（案级总量口径会误报 8.43×）")
+            expect(b.value["needed_full_run_min"] == 2277.0,
+                   "案级总量仍作为上界一并报出（不隐藏，只是不当判据）")
+            expect(b.value["template_sweep"]["productive_at_k"] == 2,
+                   "扫描定位到第 2 个模板才首次出链")
+            # 没有扫描数据时必须退回上界口径并**说明**自己在用上界
+            import shutil as _sh
+            tmpd = tempfile.mkdtemp(prefix="rsi_nosweep_")
+            try:
+                alone = os.path.join(tmpd, "scaled.tsv")
+                _sh.copy(scaled, alone)
+                bp_no = {p.id: p for p in pm.budget_sufficiency_probes(alone, 270.0)}
+                bn = bp_no["budget_sufficient_for_productive_ground"]
+                expect(bn.value["verdict_basis"].startswith("案级总量") and
+                       "上界" in bn.value["verdict_basis"],
+                       "缺扫描数据时退回案级总量并标明「这是上界，会高估缺口」")
+                expect(bn.value["needed_per_template"] is None,
+                       "缺扫描数据时 needed_per_template 为 None，不编一个数")
+            finally:
+                _sh.rmtree(tmpd, ignore_errors=True)
             expect("不要再提重分配" in b.if_false,
                    "if_false 明确禁止再提重分配类改动（第 3 代实测无效）")
             expect("Instance 声明" in b.if_false,

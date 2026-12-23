@@ -481,6 +481,56 @@ def budget_scaling_probes(scaled_results_path, original_zero_chain_cases):
     return probes
 
 
+def _cheapest_productive_template(scaled_dir):
+    """从「按模板数递增」的一组重跑结果里，找出最便宜的**单个**有效模板。
+
+    输入是 `<scaled_dir>/template_sweep/mt<k>.tsv` 一族文件（k = 用到的模板数），
+    都在放大预算下跑。取链数首次 > 0 的那个 k，其 graph_op 增量除以案数
+    就是「第 k 个模板单独所需的 graph_op」。
+
+    为什么不能拿一次完整跑的案级总量当需求：总量里含全部不产出模板的开销，
+    它是单模板需求的**上界**。用上界判「够不够」会把缺口算大，
+    在真实需求低于预算时给出相反的错误结论。
+    """
+    sweep_dir = os.path.join(os.path.dirname(scaled_dir) if os.path.isdir(scaled_dir)
+                             else os.path.dirname(scaled_dir), "template_sweep")
+    if not os.path.isdir(sweep_dir):
+        return None
+    ks = []
+    for name in os.listdir(sweep_dir):
+        if name.startswith("mt") and name.endswith(".tsv"):
+            try:
+                ks.append((int(name[2:-4]), os.path.join(sweep_dir, name)))
+            except ValueError:
+                continue
+    if not ks:
+        return None
+    ks.sort()
+
+    def total_graph_op_and_chains(path):
+        with open(path, encoding="utf-8") as f:
+            rows = [r for r in csv.DictReader(
+                (line for line in f if not line.startswith("#")),
+                delimiter="\t") if r.get("status") == "ok"]
+        g = sum(float(r.get("spent_graph_op") or 0.0) for r in rows)
+        c = sum(int(float(r.get("chains") or 0)) for r in rows)
+        return g, c, len(rows)
+
+    prev_g = 0.0
+    for k, path in ks:
+        g, c, n = total_graph_op_and_chains(path)
+        if c > 0:
+            return {"productive_at_k": k, "templates_tried": k,
+                    "graph_op_increment_total": round(g - prev_g, 1),
+                    "cases": n,
+                    "graph_op_per_case": round((g - prev_g) / n, 1) if n else None,
+                    "chains_at_k": c,
+                    "sweep_dir": sweep_dir}
+        prev_g = g
+    return {"productive_at_k": None, "note": "扫到最大模板数仍无链",
+            "sweep_dir": sweep_dir}
+
+
 def budget_sufficiency_probes(scaled_results_path, search_budget_graph_op):
     """预算是否够**一次**有效 Ground。这决定「重新分配预算」这类改法可不可行。
 
@@ -516,21 +566,38 @@ def budget_sufficiency_probes(scaled_results_path, search_budget_graph_op):
     if not needed:
         return probes
     lo, hi = min(needed), max(needed)
-    ok = search_budget_graph_op >= lo
+    # ⚠ 这里用的是「一次完整跑（全部模板都 Ground）的案级总消耗」，
+    # 它是**单个有效 Ground 所需量的上界，不是下界**：
+    # 总量里包含了所有不产出的模板的开销。拿它当「最小需求」会把缺口
+    # 算大——2026-12-23 第一版就是这么错的，报出缺口 8.43 倍，
+    # 而按模板递增扫描实测最便宜的**单个**有效模板只需约 953 graph_op/案，
+    # 对 270 的搜索预算缺口是 3.5 倍。结论（重分配无用）碰巧仍成立，
+    # 因为 953 > 270；但若真实需求低于预算，这条探针会给出**相反的错误结论**，
+    # 而它带着「已核对」的可信度。
+    # 因此单模板扫描的结果（若提供）优先，案级总量只作上界报出。
+    per_template = _cheapest_productive_template(scaled_results_path)
+    need_for_verdict = per_template["graph_op_per_case"] if per_template else lo
+    ok = search_budget_graph_op >= need_for_verdict
     probes.append(Probe(
         "budget_sufficient_for_productive_ground",
-        "搜索预算 ≥ 放大实验中**最便宜**的那个有效案所需的 graph_op",
+        "搜索预算 ≥ **单个**最便宜的有效模板所需的 graph_op",
         {"search_budget_graph_op": search_budget_graph_op,
-         "needed_min": round(lo, 1), "needed_max": round(hi, 1),
-         "needed_median": round(sorted(needed)[len(needed) // 2], 1),
-         "shortfall_factor": round(lo / search_budget_graph_op, 2)
-         if search_budget_graph_op else None},
+         "needed_per_template": (round(per_template["graph_op_per_case"], 1)
+                                 if per_template else None),
+         "needed_full_run_min": round(lo, 1),
+         "needed_full_run_max": round(hi, 1),
+         "verdict_basis": ("单模板递增扫描" if per_template else
+                           "案级总量（**上界**，会高估缺口）"),
+         "shortfall_factor": round(need_for_verdict / search_budget_graph_op, 2)
+         if search_budget_graph_op else None,
+         "template_sweep": per_template},
         holds=ok,
         if_true="预算够跑完至少一次有效 Ground，因此**重新分配**预算"
                 "（分阶段配额、单次 Ground 上限、模板间切分）是可行的改法类别。",
-        if_false="**预算总额不足以完成任何一次有效 Ground**"
-                 f"（需要 ≥{lo:.0f}，实际只有 {search_budget_graph_op:.0f}，"
-                 f"差 {lo / search_budget_graph_op:.1f} 倍）。"
+        if_false="**预算总额不足以完成一次有效 Ground**"
+                 f"（判定依据：{('单个最便宜的有效模板需 ' + format(per_template['graph_op_per_case'], '.0f')) if per_template else ('案级总量下界 ' + format(lo, '.0f') + '（这是上界口径，会高估缺口）')}，"
+                 f"实际只有 {search_budget_graph_op:.0f}，"
+                 f"差 {need_for_verdict / search_budget_graph_op:.1f} 倍）。"
                  "因此**任何**分配策略都救不回这些案——第 3 代实测："
                  "按「剩余额度 / 尚未尝试模板数」设单次上限后，"
                  "原 10 个零链案一个都没救回，反而弄坏 5 个原本正常的案"
