@@ -366,6 +366,15 @@ def main():
         return 1
     inc_fit = per_case_fitness(inc_rows)
     inc_mean = mean_cov(inc_fit)
+    # 起始现役自己的聚合键必须落档。它是所有「增益」的分母基线，
+    # 而 archive 只记候选、不记现役，少了它增益就算不出来
+    # （第一版就是这样：报告只能说「接受了 1 个」，说不出「改进了多少」）。
+    start_agg = aggregate_key(inc_fit)
+    start_metrics = ({
+        "name": args.incumbent,
+        "mean_cov": start_agg[0], "mean_f1": start_agg[1],
+        "mean_cost": start_agg[2], "scorable": len(inc_fit),
+    } if start_agg is not None else None)
     print(f"  val(n={args.val_n}) mean cov = {inc_mean:.4f}，"
           f"可评分 {len(inc_fit)} 案", file=sys.stderr)
 
@@ -494,6 +503,7 @@ def main():
     with open(os.path.join(args.out_dir, "archive.json"), "w",
               encoding="utf-8") as f:
         json.dump({"proposer": args.proposer, "start": args.incumbent,
+                   "start_metrics": start_metrics,
                    "final": policy_name(incumbent), "accepted": accepted,
                    "gate_c_status": GATE_C_STATUS,
                    "val_n": args.val_n, "test": test_result, "g3": g3,

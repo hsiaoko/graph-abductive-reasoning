@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""G2 判定：随机变异对照（architecture.md §14.1）。
+
+判据原文：「Improver 的最简版本用『随机变异 + 保留最优』，不调大模型。
+若随机搜索在相同预算下能拿到 LLM 驱动 Improver 的大部分增益，
+则『LLM 驱动的 Improver』没有存在理由，项目退化为超参搜索。」
+
+这是 §14「平庸对照」第 (ii) 条的具体化，也是 RSI 论文最常见的拒稿理由，
+必须早做而不是留到审稿阶段。
+
+## 本脚本能判什么、不能判什么（必须一起读）
+
+判据是一个**比较**：随机臂 vs LLM 臂。LLM 臂需要 LLM_author 产出真正的
+Solver 代码，而它还不存在。因此本脚本只能给出比较的**一半**：
+
+    随机臂拿到多少增益 / 策略空间的上限是多少
+
+并据此判断 G2 当前**是否可判**。可判的前提是搜索空间大到随机搜索无法穷尽；
+而当前空间只有 `space_size()` 个离散格点（Policy 的四个旋钮），
+穷举臂能在可接受时间内跑完整个空间。这意味着：
+
+  - 若随机臂接近上限 → 只能说「**这个空间**小到不需要 LLM」，
+    不能说「LLM 驱动的 Improver 没有存在理由」。
+    真实的 Solver 空间是「全部代码」，无界，与此不同。
+  - 若随机臂远低于上限 → 说明连这么小的空间随机搜索都爬不动，
+    那 LLM 臂大概率也爬不动，**这才是有意义的负面信号**。
+
+把第一种情况当成「G2 通过、项目退化为超参搜索」是错的，
+而它恰恰是最容易被误读的结论。
+
+用法：
+    python3 tools/analyze_g2.py --random /tmp/sel_rand/archive.json \
+        --exhaustive /tmp/sel_exh/archive.json --start g1_t0_b0_d0 \
+        --report eval/g2/report.md
+"""
+
+import argparse
+import json
+import os
+import sys
+
+
+def agg_key(m):
+    """从 archive 记录里的 metrics 取聚合 fitness 键。
+
+    与 Kernel 的 FitnessKey 同序：coverage 降 → path_f1 降 → cost 升。
+    """
+    return (m.get("mean_cov", 0.0), m.get("mean_f1", 0.0),
+            m.get("mean_cost", 0.0))
+
+
+def better(a, b):
+    """a 是否严格优于 b（字典序）。返回 None 表示无法比较。"""
+    if a is None or b is None:
+        return None
+    if a[0] != b[0]:
+        return a[0] > b[0]
+    if a[1] != b[1]:
+        return a[1] > b[1]
+    return a[2] < b[2]
+
+
+def scored(archive):
+    """只取真的评过的候选（有 metrics 的）。被闸门挡掉的没有分数。"""
+    return [r for r in archive if r.get("metrics")]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--random", required=True, help="随机臂的 archive.json")
+    ap.add_argument("--exhaustive", default="", help="穷举臂的 archive.json")
+    ap.add_argument("--start", default="g1_t0_b0_d0", help="起始现役规范名")
+    ap.add_argument("--report", default="")
+    ap.add_argument("--space-size", type=int, default=0,
+                    help="策略空间格点数；0 表示从穷举臂推")
+    args = ap.parse_args()
+
+    with open(args.random, encoding="utf-8") as f:
+        rnd = json.load(f)
+    exh = None
+    if args.exhaustive and os.path.exists(args.exhaustive):
+        with open(args.exhaustive, encoding="utf-8") as f:
+            exh = json.load(f)
+
+    rnd_scored = scored(rnd["archive"])
+    if not rnd_scored:
+        print("随机臂没有任何评过的候选", file=sys.stderr)
+        return 1
+
+    # 起始现役的分数：随机臂里第一条被评的候选是与它配对的，
+    # 但 archive 不存现役分数，所以从「所有候选 + 起点」里取。
+    # 起点本身在穷举臂里一定被评过（除非它就是起点而被跳过）。
+    def read_inc(archive_path, name):
+        """从 inc_<name>_*.tsv 读回现役自己的分数。
+
+        archive.json 只记候选、不记现役，第一版因此算不出增益的分母基线。
+        数据本来就在盘上（评测现役时写的那个文件），读回来比重跑十几分钟便宜。
+        """
+        import csv as _csv
+        import glob as _glob
+        d = os.path.dirname(archive_path)
+        hits = _glob.glob(os.path.join(d, f"inc_{name}_*.tsv"))
+        if not hits:
+            return None
+        _csv.field_size_limit(10 ** 9)
+        with open(hits[0], encoding="utf-8") as fh:
+            rows = [r for r in _csv.DictReader(
+                (l for l in fh if not l.startswith("#")), delimiter="\t")
+                if r.get("status") == "ok"]
+        if not rows:
+            return None
+        f = lambda k: sum(float(r.get(k) or 0.0) for r in rows) / len(rows)
+        return (f("entity_coverage"), f("path_f1"), f("fitness_cost"))
+
+    start_key = None
+    for path in (args.random, args.exhaustive):
+        if not path or not os.path.exists(path):
+            continue
+        start_key = read_inc(path, args.start)
+        if start_key is not None:
+            break
+    if exh is not None and start_key is None:
+        for r in scored(exh["archive"]):
+            if r["name"] == args.start:
+                start_key = agg_key(r["metrics"])
+                break
+    if start_key is None:
+        # 再退一步：用随机臂里名字等于 start 的候选记录；
+        # 都没有就明确报不出来，不猜一个数。
+        for r in rnd_scored:
+            if r["name"] == args.start:
+                start_key = agg_key(r["metrics"])
+                break
+    if start_key is None:
+        print(f"⚠ 起始现役 {args.start} 在两个臂里都没被评过，"
+              f"无法算增益的基线。请用 --start 指定一个被评过的名字。",
+              file=sys.stderr)
+
+    final_key = None
+    for r in rnd_scored:
+        if r["name"] == rnd["final"]:
+            final_key = agg_key(r["metrics"])
+    if final_key is None and rnd["final"] == args.start:
+        final_key = start_key  # 一个都没接受，现役仍是起点
+
+    # 上限：穷举臂里聚合 fitness 最好的那个候选
+    ceiling_key, ceiling_name = None, None
+    if exh is not None:
+        for r in scored(exh["archive"]):
+            k = agg_key(r["metrics"])
+            if ceiling_key is None or better(k, ceiling_key):
+                ceiling_key, ceiling_name = k, r["name"]
+
+    space_n = args.space_size or (len(scored(exh["archive"])) + 1
+                                  if exh is not None else 0)
+
+    lines = []
+    e = lines.append
+    e("# G2：随机变异对照")
+    e("")
+    e("判据原文（§14.1）：「若随机搜索在相同预算下能拿到 LLM 驱动 Improver 的")
+    e("大部分增益，则『LLM 驱动的 Improver』没有存在理由，项目退化为超参搜索。」")
+    e("")
+    e("## 随机臂")
+    e("")
+    e(f"- 起始现役：`{rnd['start']}`　最终现役：`{rnd['final']}`")
+    e(f"- 提议 {len(rnd['archive'])} 个候选，接受 **{rnd['accepted']}** 个")
+    e(f"- val 每次评 {rnd['val_n']} 案")
+    if start_key and final_key:
+        e(f"- 起始聚合键 (cov, f1, cost) = "
+          f"({start_key[0]:.4f}, {start_key[1]:.4f}, {start_key[2]:.0f})")
+        e(f"- 最终聚合键 = ({final_key[0]:.4f}, {final_key[1]:.4f}, "
+          f"{final_key[2]:.0f})")
+        d = final_key[0] - start_key[0]
+        e(f"- **随机搜索的 coverage 增益 = {d:+.4f}**"
+          f"（{100 * d / start_key[0]:+.1f}%）" if start_key[0] else "")
+    else:
+        e("- ⚠ 起始或最终聚合键缺失，增益算不出来（见 stderr）")
+    e("")
+    if exh is not None:
+        e("## 穷举臂（策略空间上限）")
+        e("")
+        e(f"- 评了 {len(scored(exh['archive']))} 个候选"
+          f"（空间约 {space_n} 个格点）")
+        e(f"-  hill-climbing 最终现役：`{exh['final']}`，"
+          f"接受 {exh['accepted']} 个")
+        if ceiling_key:
+            e(f"- **空间内最优候选：`{ceiling_name}`**，聚合键 = "
+              f"({ceiling_key[0]:.4f}, {ceiling_key[1]:.4f}, "
+              f"{ceiling_key[2]:.0f})")
+        e("")
+        if start_key and final_key and ceiling_key:
+            avail = ceiling_key[0] - start_key[0]
+            got = final_key[0] - start_key[0]
+            if avail > 1e-12:
+                frac = got / avail
+                e(f"- 可用增益 = {avail:+.4f}，随机臂拿到 = {got:+.4f}，"
+                  f"**占比 {100 * frac:.1f}%**")
+            else:
+                frac = None
+                e("- 起点已等于或优于空间内最优，**可用增益为 0**：")
+                e("  这个空间里没有可爬的坡度，任何搜索都拿不到增益。")
+        else:
+            frac = None
+    else:
+        ceiling_key, frac = None, None
+
+    e("")
+    e("## G2 判定")
+    e("")
+    e("**当前不可判**，理由是判据本身是一个比较，而比较的另一半不存在：")
+    e("")
+    e("1. LLM 臂需要 LLM_author 产出真正的 Solver **代码**，它还没实现")
+    e("   （`improver/` 目录不存在，全仓唯一的 LLM 调用点是 LLM_reason，")
+    e("   只产模板不产代码）。")
+    e("2. 更根本的是**搜索空间太小**：Policy 只有四个旋钮，"
+      f"离散格点约 {space_n} 个，穷举臂能在十几分钟内跑完整个空间。")
+    e("   在一个可穷尽的空间里，随机搜索接近上限是必然的，")
+    e("   这与「LLM 有没有用」无关。")
+    e("")
+    if frac is not None:
+        if frac >= 0.8:
+            e(f"实测随机臂拿到可用增益的 **{100 * frac:.0f}%**。")
+            e("")
+            e("⚠ **这个数字不能被读成「G2 通过、项目退化为超参搜索」。**")
+            e("它只说明「这个 144 格点的旋钮空间小到不需要 LLM」。")
+            e("真实的 Solver 空间是全部代码，无界，不可穷尽。")
+            e("要判 G2，必须先把 LLM_author 接上、让它搜代码空间，")
+            e("再用同一套循环跑随机臂做对照。")
+        else:
+            e(f"实测随机臂只拿到可用增益的 **{100 * frac:.0f}%**。")
+            e("")
+            e("这是**有意义的负面信号**：连这么小、可穷尽的空间随机搜索都")
+            e("爬不满，说明选择流程或 fitness 的分辨率有问题，")
+            e("在接 LLM 之前应该先查清楚。")
+    # --- fitness 主键的退化检查 ------------------------------------------
+    #
+    # 「随机搜索拿不到增益」有两种完全不同的成因，处置相反，必须分开：
+    #   (i)  搜索方法不行     → 换更强的搜索（这正是 G2 要判的）
+    #   (ii) fitness 主键在这个空间里没有梯度 → 换指标，与搜索方法无关
+    # 判据：空间内主键的最大值是否等于起点的值。等于就说明起点已在天花板，
+    # 任何搜索都拿不到增益，此时把「拿不到增益」读成 (i) 是错的。
+    if exh is not None and start_key is not None:
+        ex = scored(exh["archive"])
+        if ex:
+            max_cov = max(r["metrics"]["mean_cov"] for r in ex)
+            n_above = sum(1 for r in ex
+                          if r["metrics"]["mean_cov"] > start_key[0] + 1e-9)
+            best_f1 = max(ex, key=lambda r: r["metrics"]["mean_f1"])
+            e("")
+            e("## fitness 主键的退化检查")
+            e("")
+            e("「随机搜索拿不到增益」有两种成因，处置相反，必须分开：")
+            e("(i) 搜索方法不行 → 换更强的搜索（这才是 G2 要判的）；")
+            e("(ii) fitness 主键在这个空间里**没有梯度** → 换指标，与搜索方法无关。")
+            e("")
+            e(f"- 空间内 `entity_coverage` 最大值 = **{max_cov:.4f}**，"
+              f"起点 = {start_key[0]:.4f}")
+            e(f"- coverage **严格超过起点的候选数 = {n_above} / {len(ex)}**")
+            e("")
+            if n_above == 0:
+                e("**起点已在主键的天花板上**，因此这是成因 (ii) 而不是 (i)：")
+                e("任何搜索——随机、穷举、还是 LLM——在这个空间里都拿不到")
+                e("coverage 增益，因为 naive 的「不截断、全模板」策略本身就是")
+                e("coverage 的最大化解。`entity_coverage` 是派生顶点集的")
+                e("**成员判定**，即一个只测 recall 的指标，而只测 recall 的指标")
+                e("永远由「全都吐出来」最大化。")
+                e("")
+                bf = best_f1["metrics"]
+                e(f"对照：空间内 `path_f1` 最高的候选是 `{best_f1['name']}`，")
+                e(f"f1 = **{bf['mean_f1']:.4f}**（起点 {start_key[1]:.4f}，"
+                  f"**{100 * (bf['mean_f1'] / max(start_key[1], 1e-9) - 1):+.0f}%**），"
+                  f"cost = {bf['mean_cost']:.0f}（起点 {start_key[2]:.0f}），")
+                e(f"coverage = {bf['mean_cov']:.4f}（起点 {start_key[0]:.4f}，"
+                  f"{100 * (bf['mean_cov'] / start_key[0] - 1):+.0f}%）。")
+                e("")
+                e("**它被拒了**，因为字典序第一键是 coverage。这说明第二键")
+                e("`path_f1` 在当前顺序下几乎是惰性的：它只在第一键精确打平时")
+                e("才起作用，而两个候选的 coverage 精确相等很少发生。")
+            else:
+                e(f"有 {n_above} 个候选的 coverage 超过起点，主键存在梯度，"
+                  "「拿不到增益」应从搜索方法（成因 (i)）去找原因。")
+        e("")
+        # 相关性：主键奖励链数、次键惩罚链数
+        try:
+            import statistics as _st
+            ch, cv, f1s = [], [], []
+            d = os.path.dirname(args.random)
+            import csv as _csv, glob as _glob
+            _csv.field_size_limit(10 ** 9)
+            for fp in _glob.glob(os.path.join(d, "cand_*.tsv")):
+                with open(fp, encoding="utf-8") as fh:
+                    rr = [r for r in _csv.DictReader(
+                        (l for l in fh if not l.startswith("#")),
+                        delimiter="\t") if r.get("status") == "ok"]
+                if not rr:
+                    continue
+                g = lambda k: sum(float(r.get(k) or 0.0) for r in rr) / len(rr)
+                ch.append(g("chains")); cv.append(g("entity_coverage"))
+                f1s.append(g("path_f1"))
+            if len(ch) > 2:
+                def _corr(xs, ys):
+                    sx, sy = _st.pstdev(xs), _st.pstdev(ys)
+                    if sx == 0 or sy == 0:
+                        return float("nan")
+                    mx, my = _st.mean(xs), _st.mean(ys)
+                    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (
+                        len(xs) * sx * sy)
+                e("### 相关系数（与 §15.2 ② 当初的文本侧发现同构）")
+                e("")
+                e("| 量对 | corr |")
+                e("|---|---|")
+                e(f"| 链数 ↔ entity_coverage | **{_corr(ch, cv):+.3f}** |")
+                e(f"| 链数 ↔ path_f1 | **{_corr(ch, f1s):+.3f}** |")
+                e("")
+                e("当初把 K1 从自由文本改成「从 C 派生」，理由是构造性地消掉")
+                e("**答案长度**依赖（§15.2 ②：corr(答案长度, 叙述 F1) = +0.818）。")
+                e("但从 C 派生消掉的是*文本长度*依赖，没消掉*链数*依赖——")
+                e("派生顶点来自所有认证链的 grounding。于是长度依赖没被消掉，")
+                e("只是从「写更多字」改道成「认证更多链」，而两个键恰好反相关，")
+                e("字典序让奖励链数的那个恒胜。")
+                e("")
+        except Exception as exc:            # noqa: BLE001
+            e(f"（相关系数计算失败：{exc}）")
+            e("")
+
+    e("")
+    e("## 现在就能下的结论")
+    e("")
+    e("- 选择循环本身是通的：候选能提议、能评测、能被接受或拒绝，")
+    e("  archive 留档（keep_all），拒绝原因可区分。")
+    e("- G3 已通过（`eval/g3/report.md`）：负对照走完整流程被判为不改进，")
+    e("  且拒绝来自 fitness 而不是闸门。")
+    e("- **Gate C 未实现**，因此以上所有接受都是临时结论，且 cost 键对")
+    e("  墙钟时间不敏感（`ActionCost` 排除 `kWall`），存在把成本挪进")
+    e("  不计费桶的空间。见 architecture.md §15.7。")
+    e("")
+
+    report = "\n".join(lines)
+    print(report)
+    if args.report:
+        os.makedirs(os.path.dirname(args.report) or ".", exist_ok=True)
+        with open(args.report, "w", encoding="utf-8") as f:
+            f.write(report + "\n")
+        print(f"\n报告写入 {args.report}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
