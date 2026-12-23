@@ -876,6 +876,41 @@ def runtime_probes(results_path):
         holds=None,
         source="运行期结果里没有 golden 跳数，本条由 dataset 侧计算"))
 
+    # --- 3. 多跳链组装是否「触发了但没把 recall 推过单跳天花板」 -------------
+    #
+    # 这是 gen6 暴露的诊断盲区。template_depth_can_cover_golden_path 是**静态**
+    # 事实（单 motif 派生 2 个三元组 < 3 跳 golden），它的 if_false 永远说
+    # 「唯一出路是多跳」。但 gen6 **已经实现了多跳**（贪心：把上一跳 head.dst
+    # 绑成下一跳 head.src、取再 Ground 的第一个候选、只要预算够就伸到 3 跳），
+    # recall 却纹丝不动（0.451）、precision 腰斩（0.50→0.41）。诊断器看到
+    # 「探针说要多跳 + src 里已有多跳 + recall 还是平」就死循环，连续 3 次把
+    # template_depth 当前提声明又被证伪。
+    #
+    # 缺的正是这条**运行期**探针：多跳到底触发了没有、触发了 recall 有没有
+    # 超过单跳天花板。可观测信号是 spent_certificate——单跳链每案只认证 1 张
+    # 证书（spent_certificate=1），多跳链每跳认证一张（>1）。实测 gen5 全 1.0、
+    # gen6 是 {1.0:32, 5.0:19}，spent_certificate>1 的 19 案与 claim 文本含
+    # 「3 hop」的 19 案逐位一致，所以它是「多跳已触发」的可靠代理，无需改驱动
+    # 导出链长。
+    #
+    # 判据用 recall 与**单跳结构天花板**的关系：天花板（recall_structural_ceiling）
+    # 是单 motif 深度下 recall 的加权上限，多跳若**有效**应把 recall 推到它
+    # **之上**（趋向 1.0）。所以「多跳触发了 但 recall 仍 ≤ 天花板」= 多跳白做了。
+    # holds 在 all_probes 里用 dataset 侧算出的天花板定稿（运行期结果里没有
+    # golden 跳数，算不出天花板），此处先记多跳案数与 mean_recall。
+    multi_hop_cases = sum(1 for r in ok if _fnum(r, "spent_certificate") > 1.0)
+    mean_recall = (sum(_fnum(r, "path_recall") for r in ok) / n) if n else 0.0
+    max_cert = max((_fnum(r, "spent_certificate") for r in ok), default=0.0)
+    probes.append(Probe(
+        "multi_hop_fired_but_recall_at_ceiling",
+        "多跳链组装已触发（有案认证了多张证书）但 mean recall 仍未超过单跳结构天花板",
+        {"multi_hop_cases": multi_hop_cases, "single_hop_cases": n - multi_hop_cases,
+         "scorable": n, "max_spent_certificate": round(max_cert, 4),
+         "mean_recall": round(mean_recall, 6),
+         "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿"},
+        holds=None,
+        source="评测结果的 spent_certificate / path_recall 列 + dataset 侧天花板"))
+
     return probes
 
 
@@ -907,6 +942,43 @@ def all_probes(cases_path, guidance_path, results_path=None,
         real = ds.get("template_depth_can_cover_golden_path")
         if real is not None and real.holds is not None:
             out["template_depth_can_cover_golden_path"] = real
+    # multi_hop_fired_but_recall_at_ceiling 的 holds 同样要等天花板才能定：
+    # 多跳触发了（multi_hop_cases>0）但 mean_recall 仍 ≤ 单跳结构天花板，
+    # 说明多跳白做了（贪心延伸没盖住 golden）。天花板从上面刚定稿的
+    # template_depth 探针里取（它的 value.recall_structural_ceiling）。
+    mh = out.get("multi_hop_fired_but_recall_at_ceiling")
+    td = out.get("template_depth_can_cover_golden_path")
+    if mh is not None and mh.holds is None:
+        ceiling = (td.value.get("recall_structural_ceiling")
+                   if td is not None and isinstance(td.value, dict) else None)
+        v = mh.value if isinstance(mh.value, dict) else {}
+        fired = v.get("multi_hop_cases", 0) > 0
+        rec = v.get("mean_recall")
+        if ceiling is None or rec is None:
+            # 天花板算不出（无 golden 跳数分布）→ 无从判定，保持 holds=None，
+            # 不能默认成 False（那会让「多跳白做」被读成「多跳没问题」）。
+            mh.if_true = ""
+            mh.if_false = ("天花板无从计算（缺 golden 跳数分布），本条不可判定。")
+        else:
+            mh.value = dict(v, recall_structural_ceiling=ceiling,
+                            recall_gap_to_ceiling=round(ceiling - rec, 6))
+            mh.holds = bool(fired and rec <= ceiling + 1e-9)
+            mh.if_true = (
+                f"多跳链组装**已实现并触发**（{v.get('multi_hop_cases')} 案 "
+                f"spent_certificate>1，即每案认证了多张证书=多跳），但 mean recall "
+                f"仍 = {rec:.4f} ≤ 单跳结构天花板 {ceiling:.4f}——多跳**没把 recall "
+                f"推过单 motif 就能达到的上限**，等于白做。病根不是『缺多跳』"
+                f"（已经有了），而是**延伸策略无效**：贪心取再 Ground 的第一个候选 + "
+                f"只要预算够就伸到上限，导致 (a) 对 2 跳 golden 案过度延伸（多出的"
+                f"三元组非 golden → precision 掉）、(b) 中间实体选错（盖的不是 golden "
+                f"路径 → recall 不动）。修法是**对中间实体做 beam 搜索**（而非贪心首"
+                f"扩展）+ 一个**不偷看 golden 的停止判据**（按已覆盖槽数/剩余预算/"
+                f"新证书是否引入 golden 外实体决定停在哪跳），**不是再加多跳**。")
+            mh.if_false = (
+                "两种情况之一：(1) 多跳**没触发**（spent_certificate 全 =1，还没实现"
+                "多跳）——此时是否需要多跳看 template_depth_can_cover_golden_path；"
+                "(2) 多跳触发了且 recall 已**超过**单跳天花板（多跳有效，应保持，"
+                "不要再当问题修）。")
     for p in budget_sufficiency_probes(budget_scaled_path,
                                        search_budget_graph_op):
         out[p.id] = p

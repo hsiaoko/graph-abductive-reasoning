@@ -1,0 +1,202 @@
+{
+ "generation": 7,
+ "arm": "gen7",
+ "parent": "gen6",
+ "parent_note": "代码父代是 gen6（被拒代）：gen7 由 gen6 的 solver.cc 经诊断 greedy-first-candidate-chain-extension 改写而来，目的是修 gen6 的贪心延伸。但 gen6 未入 archive，所以 gen7 要入现役必须胜过 gen5（现役最优）——它没做到。",
+ "budget_note": "在 1500 额度下评测，与 gen4/gen5/gen6 同口径。",
+ "diagnoser": "LLM 诊断器 + 前提探针（23 条，含本轮新增的 multi_hop_fired_but_recall_at_ceiling）",
+ "diagnosis_id": "greedy-first-candidate-chain-extension",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 2,
+ "diagnosis_refutations": 1,
+ "diagnosis_refutation_detail": [
+  {
+   "attempt": 1,
+   "refuted": [
+    "template_depth_can_cover_golden_path"
+   ],
+   "note": "首次仍把静态探针 template_depth 当前提声明（它在 gen6 上恒 False，因单 motif 派生 2 三元组 < 3 跳 golden），驳回；第 2 次改用新探针 multi_hop_fired_but_recall_at_ceiling 正确刻画「多跳已触发但 recall 没越天花板」。"
+  }
+ ],
+ "diagnosis_declared_premises": [
+  "template_var_types_unconstrained",
+  "multi_hop_fired_but_recall_at_ceiling",
+  "slot_count_distribution",
+  "masked_fact_is_golden_hop"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "template_var_types_unconstrained",
+   "multi_hop_fired_but_recall_at_ceiling",
+   "slot_count_distribution",
+   "masked_fact_is_golden_hop"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [
+   "slot_count_distribution"
+  ],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "multi_hop_fired_but_recall_at_ceiling",
+   "expected_holds": false,
+   "why": "改为对中间实体做 beam 搜索并加停止判据后，多跳链应能覆盖 golden 路径的中间实体，mean_path_recall 应越过 0.838 的单 motif 结构天花板（或至少显著逼近），该命题（recall 仍 ≤ 天花板）应翻转为不成立。"
+  },
+  {
+   "id": "recall_is_the_short_side",
+   "expected_holds": true,
+   "why": "若 beam 搜索把 recall 推高而 precision 因停止判据减少过度延伸而同步改善，则 recall 不再显著低于 precision 的 0.9 倍关系应被打破；此处以定量方式表达：mean_path_recall 应从 0.45098 上升到 > 0.60。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是「同一 next_motif 下 Ground 返回的多个 kLocallyChecked application 的中间实体（head dst / 下一跳 head src 绑定值）」。该键在对象间确实取不同值：template_var_types_unconstrained 成立意味着类型检查不刷掉任何 grounding，Ground 会返回多个候选；而 multi_hop_fired_but_recall_at_ceiling 显示 19 案已认证多张证书（spent_certificate 最高 5.0）却 recall 仍为 0.451，说明当前贪心首候选选中的中间实体与 golden 路径不符。改动把「取第一个候选」换成「按 beam 宽度保留多个候选并按已覆盖槽数/是否引入 golden 外实体排序」，会改变被认证的下一跳三元组集合，可观测量为 mean_path_recall（0.45098 → 更高）、per_slot_hit_rate 的 slot0/slot1（0.0/0.8039 → 更高）以及 mean_path_precision（0.406863 → 变化）。",
+ "cache_key": "gen7-355ceb2314a862d9",
+ "declared_version": "gen7-v1",
+ "content_hash": "355ceb2314a862d9",
+ "source_lines": 387,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true,
+  "compile_retries": 0
+ },
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 210.255,
+  "chains": 51,
+  "budget_exhausted": 0,
+  "spent_graph_op": 10295.0,
+  "spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 1500（搜索 1350）"
+ },
+ "active_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 202.078,
+  "chains": 51,
+  "budget_exhausted": 0,
+  "spent_graph_op": 9919.0,
+  "spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 1500（搜索 1350）"
+ },
+ "code_parent_evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.414659,
+  "cov": 0.642157,
+  "prec": 0.406863,
+  "rec": 0.45098,
+  "cost": 221.294,
+  "chains": 51,
+  "budget_exhausted": 0,
+  "spent_graph_op": 10649.0,
+  "spent_certificate_hist": {
+   "1.000000": 32,
+   "5.000000": 19
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "graph_op/certificate/predicate_eval 各 1500（搜索 1350）"
+ },
+ "verdict_vs_active_gen5": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "delta": {
+   "path_f1": 0.0,
+   "entity_coverage": 0.0,
+   "cost": 8.176
+  },
+  "paired_wlt": [
+   0,
+   41,
+   10
+  ],
+  "mechanism": {
+   "checked": true,
+   "all_confirmed": false,
+   "details": [
+    {
+     "id": "multi_hop_fired_but_recall_at_ceiling",
+     "kind": "boolean",
+     "expected": false,
+     "actual": false,
+     "value": {
+      "multi_hop_cases": 0,
+      "single_hop_cases": 51,
+      "scorable": 51,
+      "max_spent_certificate": 1.0,
+      "mean_recall": 0.45098,
+      "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿",
+      "recall_structural_ceiling": 0.838,
+      "recall_gap_to_ceiling": 0.38702
+     },
+     "ok": true,
+     "note": ""
+    },
+    {
+     "id": "recall_is_the_short_side",
+     "kind": "boolean",
+     "expected": true,
+     "actual": false,
+     "value": {
+      "mean_precision": 0.5,
+      "mean_recall": 0.45098,
+      "ratio": 0.902
+     },
+     "ok": false,
+     "note": ""
+    }
+   ],
+   "issue_id": "greedy-first-candidate-chain-extension"
+  }
+ },
+ "verdict_vs_code_parent_gen6": {
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "delta": {
+   "path_f1": 0.055929,
+   "entity_coverage": 0.0,
+   "cost": -11.039
+  },
+  "paired_wlt": [
+   19,
+   0,
+   32
+  ]
+ },
+ "archive_decision": "reject（现役仍是 gen5）。gen7 vs gen5：f1/cov/prec/rec 逐位相同、cost 202.1→210.3（+8.2，beam 候选探索的额外 Ground），配对 0 胜/41 负/10 平 → aggregate_not_better。gen7 vs gen6：accept（修好了 gen6 的 precision 崩塌），但 gen6 本就被拒，胜过它不入 archive。",
+ "multi_hop_firing": {
+  "gen7_spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "multi_hop_cases": 0,
+  "note": "gen7 的多跳**一次都没触发**（spent_certificate 全 1.0，51/51 案单跳），尽管它实现了 beam 搜索 + 停止判据。"
+ },
+ "analysis": {
+  "verdict_summary": "reject。gen7 实现了诊断要求的 beam 搜索（kBeamWidth=3、按 VertexSeenInFacts 打分排序）+ 两个停止判据（候选空 / 新证书不引入新实体），Gate A/0 一次过、387 行。但多跳零触发，行为退回 gen5（单跳），只多了 beam 探索的 cost。",
+  "root_cause_verified": "**已验证根因（gen6/gen7 差分交叉确认）**：head 的 var_dst 被钉死，路径无法真正延伸。BindHeadFromFacts 把 head.var_dst 绑成 observation fact 的 dst（= 首跳 dst）；BindChainExtension 只移除并重绑 var_src（= 上一跳 dst），**不解锁 var_dst**。于是下一跳 motif 的 var_dst 仍钉在首跳值，api.Ground 只能返回 dst=首跳dst 的候选；gen7 新增的回退过滤（head.dst 已在 chain_binding 中则跳过）把这些候选**全部刷掉** → candidates 空 → break → 零延伸。",
+  "differential_evidence": "gen6（无回退过滤）延伸了 19 案但 precision 腰斩——它接受了 dst 钉死的退化候选（self-loop 式，派生非 golden 三元组）；gen7（有回退过滤）恰好滤掉这些退化候选 → 0 延伸、precision 恢复到 0.5。两代唯一差别在回退过滤，结果一个过度延伸一个零延伸，精确指向「var_dst 被钉死」是共同根因。",
+  "gen8_fix": "BindChainExtension 必须**同时移除 head.var_dst 的绑定**（像它对 var_src 做的那样），让 Ground 为延伸路径找到**新** dst。解锁后：(a) 候选不再被回退过滤全刷掉，多跳能真正触发；(b) beam 才能在多个真实候选里搜 golden 中间实体。这是 gen6/gen7 都没迈过的那一步——两代都默认 BindHeadFromFacts 的 dst 绑定对延伸仍适用，而它只对首跳适用。",
+  "false_confirmation_caught": "诊断的后置条件 multi_hop_fired_but_recall_at_ceiling → False 被「假确认」：它 False 是因为 multi_hop_cases=0（多跳没触发），不是因为 recall 越过天花板（诊断期望的含义）。布尔后置条件分不开这两种 False。幸好第二条后置条件 recall_is_the_short_side（期望 True、实测 False）抓住了失败，机制整体判未确认。教训：当一条探针的 holds=False 有多个成因时，后置条件应配一条定量条件（如 recall > 0.60）钉住「为什么 False」。",
+  "diagnosis_postcondition_misspec": "诊断把 recall_is_the_short_side 声明为 expected_holds=True，但它的 why 写的是「recall 应升到 >0.60、不再显著低于 precision」——那恰恰会让该探针变 **False**（recall 不再是短板）。声明值与意图矛盾。不影响本轮判定（aggregate 先 reject），但下一代诊断若再攻 recall，后置条件应直接对 mean_path_recall 用定量形式（>0.60），而不是借 recall_is_the_short_side 的布尔翻转。",
+  "rsi_loop_worked": "循环再次按设计工作：新探针 multi_hop_fired_but_recall_at_ceiling 解锁了诊断（gen6 上 3 次驳回 → gen7 一次命中正确方向）、作者实现了 beam+停止判据、评测+机制核对抓住「多跳零触发、recall 没升」判 reject。代价是又烧了一代，但根因被精确定位（var_dst 钉死），gen8 的修法是确定的。"
+ }
+}

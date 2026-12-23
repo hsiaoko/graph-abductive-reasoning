@@ -2164,6 +2164,99 @@ slots_matched」而非「链数」。
 
 ---
 
+### 15.20 第 7 代 beam 多跳：新探针解锁诊断、回灌重试兜住编译错误，但 var_dst 被钉死致多跳零触发（2026-12-23）
+
+§15.19 留下「gen7 若仍攻 recall 需 beam 搜索 + 停止判据」。第 7 代就试它，
+过程里补了两块支架、定位到一个被两代共享的绑定 bug。
+
+#### 一、又一条探针解锁了诊断（类比 §15.18 的 gen5）
+
+直接对 gen6 跑诊断器**连续 3 次被驳回**：静态探针 `template_depth_can_cover_
+golden_path` 在 gen6 上恒 False（单 motif 派生 2 三元组 < 3 跳 golden），它的
+if_false 永远说「唯一出路是多跳」——可 gen6 **已经实现了多跳**（贪心）且 recall
+纹丝不动。诊断器看到「探针说要多跳 + src 里已有多跳 + recall 还是平」就死循环，
+反复把 template_depth 当前提声明又被证伪。**盲区**：没有探针区分「多跳没实现」
+与「多跳实现了但无效」。
+
+补一条**运行期**探针 `multi_hop_fired_but_recall_at_ceiling`。可观测信号是
+`spent_certificate`——单跳链每案认证 1 张证书，多跳链每跳一张（>1）；实测 gen5
+全 1.0、gen6 是 {1.0:32, 5.0:19}，与 claim 文本含「3 hop」的 19 案逐位一致，
+所以它是「多跳已触发」的可靠代理，**无需改驱动导出链长**。判据用 recall 与
+**单跳结构天花板**的关系：天花板（0.838）是单 motif 深度下 recall 的加权上限，
+多跳若有效应把 recall 推到它**之上**；故「多跳触发了 但 recall 仍 ≤ 天花板」
+= 多跳白做。gen5 判 False（没触发）、gen6 判 True（触发但 recall 0.451 ≤ 0.838）。
+带上它重诊断，gen7 的 issue 一次命中正确方向（attempts=2、refutations=1，首次
+仍误声明 template_depth 被驳、第 2 次改用新探针）：`greedy-first-candidate-chain-
+extension`，改法正是「beam 搜索中间实体 + 不偷看 golden 的停止判据」。
+
+#### 二、给 LLM_author 补编译错误回灌重试
+
+gen7 首次产出用了 `std::stable_sort` 却没 `#include <algorithm>`，Gate 0 直接红。
+`llm_author.py` 原本**没有**编译错误回灌——Gate 0 失败就判死，一个 trivial 的
+缺 include 废掉整代（而诊断花了两轮才产出正确 issue）。补上 AIDE/DGM 式的
+回灌重试：Gate 0/A/结构检查失败时，把**编译错误 + 上一版源码**接在原 prompt 后
+重新调用作者，要求「只修编译错误、保留诊断要求的改动、输出完整 .cc」，默认重试
+2 次（`--compile-retries`）。重试只针对编译/结构错误，不针对 fitness（那是评测
+后由代际比较判定的事）。重跑 gen7 首次即编译通过（新采样恰好带上了 include），
+重试回路作为兜底就位。
+
+#### 三、实测：多跳零触发，reject
+
+gen7（387 行）确实实现了 beam：`kBeamWidth=3`、候选按 `VertexSeenInFacts(dst)`
+打分降序、两个停止判据（候选空 / 新证书不引入新实体）。但评测（额度 1500、
+seed 3）：
+
+| 指标 | gen5（现役） | gen6 | gen7 |
+|---|---|---|---|
+| path_f1 | 0.4706 | 0.4147 | 0.4706 |
+| path_recall | 0.4510 | 0.4510 | **0.4510** |
+| path_precision | 0.5000 | 0.4069 | 0.5000 |
+| mean cost | 202.1 | 221.3 | 210.3 |
+| spent_certificate | 全 1.0 | {1,5} | **全 1.0** |
+
+`spent_certificate` 全 1.0 意味着**多跳一次都没触发**——gen7 行为退回 gen5
+（单跳），只多了 beam 候选探索的 cost。判定：**vs 现役 gen5 = reject**
+（f1/cov/prec/rec 逐位相同、cost +8.2、配对 0 胜/41 负）；**vs 代码父代 gen6 =
+accept**（修好了 gen6 的 precision 崩塌），但 gen6 本就被拒，胜过它不入 archive。
+现役仍是 **gen5**。
+
+#### 四、已验证根因：head 的 var_dst 被钉死，路径无法真正延伸
+
+逐行核对 + gen6/gen7 差分**交叉确认**：`BindHeadFromFacts` 把 head 的 `var_dst`
+绑成 observation fact 的 dst（= 首跳 dst）；`BindChainExtension` 只移除并重绑
+`var_src`（= 上一跳 dst），**不解锁 `var_dst`**。于是下一跳 motif 的 var_dst 仍
+钉在首跳值，`api.Ground` 只能返回 dst=首跳dst 的候选；gen7 新增的回退过滤
+（head.dst 已在 chain_binding 中则跳过）把它们**全部刷掉** → candidates 空 →
+break → 零延伸。
+
+差分证据：gen6（无回退过滤）延伸了 19 案但 precision 腰斩——它接受了 dst 钉死
+的退化候选（self-loop 式、派生非 golden 三元组）；gen7（有回退过滤）恰好滤掉
+这些退化候选 → 0 延伸、precision 恢复 0.5。两代唯一差别在回退过滤，一个过度
+延伸一个零延伸，精确指向「var_dst 被钉死」是**共享根因**。
+
+**gen8 的修法是确定的**：`BindChainExtension` 必须像对 var_src 那样**同时移除
+head.var_dst 的绑定**，让 Ground 为延伸路径找到新 dst。解锁后候选不再被回退
+过滤全刷掉、多跳能真触发，beam 才能在多个真实候选里搜 golden 中间实体。gen6/
+gen7 都默认 `BindHeadFromFacts` 的 dst 绑定对延伸仍适用——而它只对首跳适用。
+
+#### 五、两处判定机制的 subtlety（都被现有机制兜住，但值得记）
+
+1. **布尔后置条件的假确认**：诊断声明 `multi_hop_fired_but_recall_at_ceiling →
+   False`，实测确实 False——但 False 的成因是 multi_hop_cases=0（多跳没触发），
+   **不是**诊断期望的「recall 越过天花板」。一条探针 holds=False 有多个成因时，
+   布尔后置条件分不开它们。幸好第二条后置条件 `recall_is_the_short_side`（期望
+   True、实测 False）抓住了失败，机制整体判未确认。教训：这类后置条件应配一条
+   **定量**条件（recall > 0.60）钉住「为什么 False」。
+2. **诊断把后置条件声明反了**：`recall_is_the_short_side` 的 why 写「recall 应升到
+   >0.60、不再显著低于 precision」——那会让该探针变 **False**，但它声明了
+   expected_holds=**True**，自相矛盾。不影响本轮（aggregate 先 reject），但下一代
+   攻 recall 应直接对 mean_path_recall 用定量后置条件，别借布尔翻转。
+
+契约 pin 仍 25 项全绿，断言总数 **907**（test_improver 因多跳探针 128→133、
+test_llm_author 因回灌重试 56→63）。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2177,19 +2270,22 @@ slots_matched」而非「链数」。
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **895** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **907** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
 Solver 的绝对下限以免误判（§15.18）；**LLM_author 已落地，第 0 代 Solver 由 LLM 写出并通过 Gate A/0/B 与 K2**
 （§15.11）；**诊断器与代际比较已落地，第 1 代由第 0 代的测量结果产生，
 代际链闭合**（§15.12）；**前提探针已落地，LLM 诊断臂从 no-op 变成与规则臂行为等价**
-（§15.13）；已跑到第 6 代——第 1/2 代 no-op（前提被证伪）、第 3 代失败、
+（§15.13）；已跑到第 7 代——第 1/2 代 no-op（前提被证伪）、第 3 代失败、
 第 4 代 Pareto 改进 −23.4%、**第 5 代经新增的 `spends_after_goal_achieved`
-探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）、**第 6 代攻 recall
-天花板试多跳链组装：方向对、机制语法对、能触发，但贪心延伸既无停止判据也不搜
-中间实体，precision 腰斩而 recall 不动，被拒**（§15.19）。现役是 **gen5**
-（gen6 被拒不入现役）。
+探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）、第 6 代攻 recall
+天花板试贪心多跳：方向对、能触发，但过度延伸 + 中间实体选错，precision 腰斩而
+recall 不动，被拒（§15.19）、**第 7 代试 beam 多跳：新探针 `multi_hop_fired_but_
+recall_at_ceiling` 解锁诊断、给 LLM_author 补编译错误回灌重试，但 head 的
+var_dst 被钉死致多跳零触发，行为退回 gen5、reject**（§15.20）。现役是 **gen5**
+（gen6/gen7 均被拒）。recall 天花板（0.838）仍未突破，gen8 修法已确定
+（BindChainExtension 须解锁 var_dst）。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，

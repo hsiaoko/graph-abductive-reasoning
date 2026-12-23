@@ -1,0 +1,25 @@
+{
+ "gen": 7,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen7/solver.cc",
+ "so_path": "/tmp/gen7/solver.so",
+ "content_hash": "355ceb2314a862d9",
+ "declared_version": "gen7-v1",
+ "diagnosis": "诊断：多跳扩展循环对 `next_ground.applications` 采用「首个可认证候选即 break」的贪心策略，选中的中间实体与 golden 路径无关，导致后续 hop 建立在错误中间实体上，链变长但槽位覆盖不增（slot0 命中率 0.0）。\n改进：把贪心改为对候选做 beam 排序（按是否引入 observation 中未出现的新实体、head 三元组键去重），保留前 kBeamWidth 个候选逐个尝试 Certify，并在候选集合为空时停止延伸；同时保留「新证书未引入新实体则停止」的停止判据（不使用 golden 信息）。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen7/solver.so /tmp/gen7/solver.cc",
+ "diagnosis_path": "/tmp/diag_gen7.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 45715,
+ "cache_key": "gen7-355ceb2314a862d9",
+ "compile_retries": 0
+}

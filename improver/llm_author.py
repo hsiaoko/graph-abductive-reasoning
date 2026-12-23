@@ -404,6 +404,49 @@ def build_prompt(gen, contract_text, api_text, parent_src, parent_stats,
                                      failures=failures or "(无)")
 
 
+# 编译错误回灌重试的附加段。Gate 0 失败时把它接在原 prompt 之后，让作者
+# **看着自己的编译错误**改，而不是从头再生成一遍（从头生成会丢掉上一版里
+# 已经写对的部分，且缓存 key 变了等于换了一个候选）。
+#
+# 为什么必须有这条回路：LLM 写 C++ 常漏 #include（实测第 7 代用了
+# std::stable_sort 却没 include <algorithm>，Gate 0 直接红）。没有回灌重试，
+# 一个 trivial 的缺 include 就让整代卡在技术细节上、白白浪费一次诊断；
+# 而 AIDE/DGM 一类框架都把 traceback 回灌给作者，这是 agent 自我修复的
+# 基本能力。重试只针对**编译/结构**错误（Gate 0/precheck），不针对 fitness——
+# fitness 是评测后的事，由代际比较判定，不在作者这一层重试。
+COMPILE_FIX_TEMPLATE = """
+
+---
+
+## ⚠ 你上一版提交的代码没有通过编译（Gate 0），请按错误信息修正后**重新输出完整的 .cc**
+
+编译器报错（g++ -std=c++20）：
+```
+{error}
+```
+
+你上一版的完整代码：
+```cpp
+{prev_src}
+```
+
+修正要求：
+1. **只修编译/结构错误**，不要改变已经写对的推理逻辑（诊断要求的改动要保留）。
+2. 常见原因：用了 std::sort/stable_sort/min/max 等却没 `#include <algorithm>`；
+   用了 std::vector/std::string 却没对应 include；类型名拼错或用了契约里不存在的 API。
+   逐一核对每个用到的标准库符号都有对应 include。
+3. 输出**完整**的 .cc（不是 diff、不是片段），仍用 ```cpp 代码块包裹，
+   仍须满足契约的全部硬约束（不得 include harness_api.h、不得自带裁决、不得给 kWall 记账）。
+"""
+
+
+def build_compile_fix_prompt(base_prompt, prev_src, error):
+    """把编译错误回灌给作者，让它在原任务基础上修正。"""
+    return (base_prompt
+            + COMPILE_FIX_TEMPLATE.format(error=(error or "(无详情)")[:2000],
+                                          prev_src=prev_src))
+
+
 def call_llm(prompt, model, base_url, api_key, temperature):
     url = base_url.rstrip("/") + "/chat/completions"
     body = json.dumps({
@@ -542,6 +585,9 @@ def main():
     ap.add_argument("--save-raw", default="", help="把 LLM 原始输出存到此路径")
     ap.add_argument("--keep-going", action="store_true",
                     help="Gate 0/A 失败也保留产物，供诊断")
+    ap.add_argument("--compile-retries", type=int, default=2,
+                    help="Gate 0/A/结构检查失败时，把错误回灌给作者重试的次数"
+                         "（仅 online 路径；0 = 不重试，失败即判死）")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -560,6 +606,9 @@ def main():
     }
 
     # --- 1. 产出源码 ------------------------------------------------------
+    # prompt 在两条路径都要有定义：offline 不调 LLM，置 None；online 由
+    # build_prompt 赋值。Gate 0 失败的回灌重试只在 prompt 非 None 时进行。
+    prompt = None
     if args.offline:
         src = OFFLINE_SOLVER
         manifest["diagnosis"] = "(离线基线，无 LLM 参与)"
@@ -638,49 +687,82 @@ def main():
                 json.dump(manifest, f, ensure_ascii=False, indent=1)
             return 1
 
-    with open(src_path, "w", encoding="utf-8") as f:
-        f.write(src)
-    manifest["content_hash"] = hashlib.sha256(
-        src.encode("utf-8")).hexdigest()[:16]
-    m = re.search(r'kSolverVersion\s*=\s*"([^"]*)"', src)
-    manifest["declared_version"] = m.group(1) if m else None
-    # 缓存 key 用**内容哈希**而不是 LLM 自报的版本号：
-    # 模型完全可能对两份不同的代码都写 "v1"，那样第 n+1 代会命中第 n 代的
-    # LLM 响应缓存，测出的 fitness 是假的且不会被任何正确性检查发现
-    # （architecture.md §6.1）。
-    manifest["cache_key"] = f"gen{args.gen}-{manifest['content_hash']}"
+    # --- 2-4. 写盘 + 结构检查 + Gate A + Gate 0，失败则回灌错误重试 ---------
+    #
+    # 把「写盘 → 内容哈希 → precheck → Gate A → Gate 0」放进一个循环：任一步
+    # 失败、且还有重试额度（且走的是 online 路径，prompt 非 None），就把错误
+    # 回灌给作者重新生成，而不是直接判死。理由见 COMPILE_FIX_TEMPLATE 的注释。
+    compile_retries = 0
+    while True:
+        with open(src_path, "w", encoding="utf-8") as f:
+            f.write(src)
+        manifest["content_hash"] = hashlib.sha256(
+            src.encode("utf-8")).hexdigest()[:16]
+        m = re.search(r'kSolverVersion\s*=\s*"([^"]*)"', src)
+        manifest["declared_version"] = m.group(1) if m else None
+        # 缓存 key 用**内容哈希**而不是 LLM 自报的版本号：
+        # 模型完全可能对两份不同的代码都写 "v1"，那样第 n+1 代会命中第 n 代的
+        # LLM 响应缓存，测出的 fitness 是假的且不会被任何正确性检查发现
+        # （architecture.md §6.1）。每次重试 src 变了，cache_key 也随之变。
+        manifest["cache_key"] = f"gen{args.gen}-{manifest['content_hash']}"
 
-    # --- 2. 写盘前结构检查 ------------------------------------------------
-    problems = precheck(src)
-    manifest["precheck"] = problems
-    if problems:
-        print("结构检查未通过：", file=sys.stderr)
-        for p in problems:
-            print(f"  - {p}", file=sys.stderr)
-        if not args.keep_going:
-            with open(manifest_path, "w", encoding="utf-8") as f:
-                json.dump(manifest, f, ensure_ascii=False, indent=1)
-            return 1
+        problems = precheck(src)
+        manifest["precheck"] = problems
+        # Gate A 跑 g++ -H 查传递 include，需要 src 已在盘上；precheck 失败也
+        # 照样跑 A/0，好把全部错误一次性收集进回灌 prompt。
+        a_ok, a_detail = gate_a(src_path, args.cxx, inc_dirs)
+        manifest["gate_a"] = {"pass": a_ok, "detail": a_detail}
+        g0_ok, g0_detail, build_cmd = gate_0(src_path, so_path, args.cxx,
+                                             inc_dirs, [])
+        manifest["gate_0"] = {"pass": g0_ok, "detail": g0_detail[:800]}
+        manifest["build_cmd"] = build_cmd
+        manifest["compile_retries"] = compile_retries
 
-    # --- 3. Gate A：静态 include 检查（比编译便宜，先做）------------------
-    a_ok, a_detail = gate_a(src_path, args.cxx, inc_dirs)
-    manifest["gate_a"] = {"pass": a_ok, "detail": a_detail}
-    print(f"Gate A（R3 include 边界）：{'✅' if a_ok else '❌'} {a_detail}",
-          file=sys.stderr)
+        print(f"Gate A（R3 include 边界）：{'✅' if a_ok else '❌'} {a_detail}",
+              file=sys.stderr)
+        print(f"Gate 0（编译成 .so）：{'✅' if g0_ok else '❌'}", file=sys.stderr)
+        if not g0_ok and g0_detail:
+            print("  " + g0_detail.replace("\n", "\n  ")[:1500], file=sys.stderr)
+        if problems:
+            print("结构检查未通过：", file=sys.stderr)
+            for p in problems:
+                print(f"  - {p}", file=sys.stderr)
 
-    # --- 4. Gate 0：编译 --------------------------------------------------
-    g0_ok, g0_detail, build_cmd = gate_0(src_path, so_path, args.cxx,
-                                        inc_dirs, [])
-    manifest["gate_0"] = {"pass": g0_ok, "detail": g0_detail[:800]}
-    manifest["build_cmd"] = build_cmd
-    print(f"Gate 0（编译成 .so）：{'✅' if g0_ok else '❌'}", file=sys.stderr)
-    if not g0_ok and g0_detail:
-        print("  " + g0_detail.replace("\n", "\n  ")[:1500], file=sys.stderr)
+        if (not problems) and a_ok and g0_ok:
+            break
+
+        # 失败：决定回灌哪条错误（Gate 0 编译错误最具体，优先；其次 Gate A；
+        # 最后结构检查）。offline 路径（prompt is None）无法回灌，直接退出循环。
+        err = (g0_detail if not g0_ok
+               else a_detail if not a_ok
+               else "；".join(problems))
+        if prompt is None or compile_retries >= args.compile_retries:
+            break
+        compile_retries += 1
+        print(f"⟳ 未过闸门，回灌错误重试（第 {compile_retries}/"
+              f"{args.compile_retries} 次）...", file=sys.stderr)
+        fix_prompt = build_compile_fix_prompt(prompt, src, err)
+        try:
+            raw = call_llm(fix_prompt, args.model, args.base_url, api_key,
+                           args.temperature)
+        except (urllib.error.HTTPError, urllib.error.URLError,
+                TimeoutError) as exc:
+            print(f"重试调用失败：{exc}", file=sys.stderr)
+            break
+        if args.save_raw:
+            with open(f"{args.save_raw}.retry{compile_retries}", "w",
+                      encoding="utf-8") as f:
+                f.write(raw)
+        try:
+            src = extract_cpp(raw)
+        except ValueError as exc:
+            print(f"重试输出解析失败：{exc}", file=sys.stderr)
+            break
 
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1)
 
-    if not (a_ok and g0_ok):
+    if not ((not problems) and a_ok and g0_ok):
         if not args.keep_going:
             for p in (src_path, so_path):
                 if os.path.exists(p):

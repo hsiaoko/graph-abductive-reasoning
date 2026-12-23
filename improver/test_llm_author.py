@@ -237,6 +237,35 @@ def main():
         expect(h1 != h2, "不同内容的哈希不同（缓存 key 不会碰撞）")
         expect(len(h1) == 16, "哈希截到 16 位，够区分且能进文件名")
 
+        # --- 7. 编译错误回灌重试的 prompt 构造 ------------------------------
+        #
+        # 绑定到一次真实失败：第 7 代首次产出用了 std::stable_sort 却没
+        # #include <algorithm>，Gate 0 直接红。没有回灌重试，一个 trivial 的
+        # 缺 include 就废掉整代。这条测试钉住回灌 prompt 必须带齐三样东西，
+        # 否则重试等于让模型盲改。
+        base = la.build_prompt(7, "CONTRACT_TEXT", "API_TEXT", "PARENT_SRC",
+                               "PARENT_STATS", "FAILURES")
+        prev = "// 上一版代码\nstd::stable_sort(v.begin(), v.end(), cmp);\n"
+        err = "error: 'stable_sort' is not a member of 'std'"
+        fixp = la.build_compile_fix_prompt(base, prev, err)
+        expect(base in fixp, "回灌 prompt 以原 prompt 为前缀（保留完整任务上下文）")
+        expect(prev in fixp, "回灌 prompt 含上一版源码（让模型在原版上改而非重生成）")
+        expect("stable_sort" in fixp and "not a member" in fixp,
+               "回灌 prompt 含具体编译错误")
+        expect("完整" in fixp and "#include <algorithm>" in fixp,
+               "回灌 prompt 要求输出完整 .cc 并点名常见的缺 include")
+        expect("不要改变已经写对的推理逻辑" in fixp,
+               "回灌 prompt 要求只修编译错误、保留诊断要求的改动")
+        # 错误信息要截断，避免超长 traceback 撑爆 prompt
+        long_err = "x" * 5000
+        fixp2 = la.build_compile_fix_prompt(base, prev, long_err)
+        expect(len(fixp2) < len(base) + len(prev) + 2500,
+               "超长编译错误被截断（不原样塞进 prompt）")
+        # 空错误也不崩
+        expect(la.build_compile_fix_prompt(base, prev, "") .find("无详情") > 0
+               or "(无详情)" in la.build_compile_fix_prompt(base, prev, ""),
+               "空错误回灌退化成「(无详情)」而非崩溃")
+
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -15,6 +15,7 @@
 退出码：0 通过、2 跳过、其他失败。
 """
 
+import csv
 import importlib.util
 import json
 import os
@@ -729,6 +730,62 @@ def main():
                  if r["has_first_certificate"] == "1"]
         expect(len(fracs) == 0,
                "无首证的行被排除在占比统计之外（否则会用无意义的 0 拉低均值）")
+
+        # --- 21. 「多跳触发了但 recall 没超过单跳天花板」探针 ----------------
+        #
+        # gen6 暴露的盲区：多跳链组装已实现并触发（19 案 spent_certificate>1），
+        # 但 recall 仍 0.451 ≤ 单跳结构天花板 0.838——多跳白做了（贪心延伸：
+        # 对 2 跳 golden 过度延伸 + 中间实体选错）。静态探针 template_depth
+        # 永远说「需要多跳」，看不出「多跳已试且无效」，诊断器于是在 gen6 上
+        # 连续 3 次把 template_depth 当前提声明又被证伪。这条运行期探针补上它。
+        g5res = os.path.join(ROOT, "eval", "lineage", "gen5", "results.tsv")
+        g6res = os.path.join(ROOT, "eval", "lineage", "gen6", "results.tsv")
+        if os.path.exists(g5res) and os.path.exists(g6res):
+            def mh(res):
+                ps = {p.id: p
+                      for p in pm.all_probes(cases, guid, res, None, 1350)}
+                return ps["multi_hop_fired_but_recall_at_ceiling"]
+
+            m5, m6 = mh(g5res), mh(g6res)
+            expect(m5.holds is False,
+                   f"gen5 多跳**没触发**（multi_hop_cases="
+                   f"{m5.value['multi_hop_cases']}）→ 探针不成立")
+            expect(m6.holds is True,
+                   f"gen6 多跳触发了（{m6.value['multi_hop_cases']} 案）但 recall "
+                   f"{m6.value['mean_recall']:.4f} ≤ 天花板 "
+                   f"{m6.value['recall_structural_ceiling']:.4f} → 成立（多跳白做）")
+            expect(m5.value["multi_hop_cases"] == 0
+                   and m6.value["multi_hop_cases"] == 19,
+                   "多跳案数 gen5=0 / gen6=19（spent_certificate>1 作代理，"
+                   "与 claim 文本含「3 hop」的 19 案逐位一致）")
+            expect("beam" in m6.if_true and "停止判据" in m6.if_true,
+                   "if_true 指明修法是 beam 搜索中间实体 + 不偷看 golden 的停止"
+                   "判据，而非再加多跳")
+
+            # 合成「有效多跳」分支：多跳触发且 recall 超过天花板 → holds=False。
+            # 证明探针**能保持红**（不是恒 True）——取 gen6 真实行（列齐全）、
+            # 只把 path_recall 抬到天花板之上，多跳案数不变。
+            with open(g6res, encoding="utf-8") as fh:
+                rdr = list(csv.DictReader(
+                    (l for l in fh if not l.startswith("#")), delimiter="\t"))
+            hdr = list(rdr[0].keys())
+            tmpd3 = tempfile.mkdtemp(prefix="rsi_multihop_")
+            try:
+                fp = os.path.join(tmpd3, "effective.tsv")
+                with open(fp, "w", encoding="utf-8") as fh:
+                    fh.write("\t".join(hdr) + "\n")
+                    for r in rdr:
+                        rr = dict(r, path_recall="0.95") if r.get("status") == "ok" else r
+                        fh.write("\t".join(str(rr.get(c, "")) for c in hdr) + "\n")
+                mhe = {p.id: p for p in pm.all_probes(cases, guid, fp, None, 1350)
+                       }["multi_hop_fired_but_recall_at_ceiling"]
+                expect(mhe.holds is False,
+                       f"多跳触发但 recall 0.95 > 天花板 → 判**有效**、探针不成立"
+                       f"（multi_hop_cases={mhe.value['multi_hop_cases']}）")
+            finally:
+                shutil.rmtree(tmpd3, ignore_errors=True)
+        else:
+            print("  SKIP  缺 gen5/gen6 结果，跳过多跳探针的实测核对")
 
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
