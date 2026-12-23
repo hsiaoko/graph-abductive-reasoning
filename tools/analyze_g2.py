@@ -35,6 +35,7 @@ Solver 代码，而它还不存在。因此本脚本只能给出比较的**一�
 """
 
 import argparse
+import collections
 import json
 import os
 import sys
@@ -365,9 +366,43 @@ def main():
     e("  archive 留档（keep_all），拒绝原因可区分。")
     e("- G3 已通过（`eval/g3/report.md`）：负对照走完整流程被判为不改进，")
     e("  且拒绝来自 fitness 而不是闸门。")
-    e("- **Gate C 未实现**，因此以上所有接受都是临时结论，且 cost 键对")
-    e("  墙钟时间不敏感（`ActionCost` 排除 `kWall`），存在把成本挪进")
-    e("  不计费桶的空间。见 architecture.md §15.7。")
+    # Gate C 的实际结果从 archive 里读，不写死状态：
+    # 写死「未实现」的文案在它实装之后就变成了过时的假陈述，
+    # 而报告是会被引用的产物，过时陈述比缺失更糟。
+    gc_stats = {}
+    for label, doc in (("随机臂", rnd), ("穷举臂", exh)):
+        if doc is None:
+            continue
+        vs = [r["gates"].get("C", {}).get("verdict")
+              for r in doc["archive"] if r.get("gates", {}).get("C")]
+        if vs:
+            gc_stats[label] = collections.Counter(v for v in vs if v)
+    if gc_stats:
+        e("- **Gate C（成本归因守恒，§8.2）已实装**，本轮结果：")
+        for label, cnt in gc_stats.items():
+            parts = "、".join(f"{k} {v}" for k, v in sorted(cnt.items()))
+            e(f"  - {label}：{parts}")
+        ratios = [r["gates"]["C"].get("ratio")
+                  for doc in (rnd, exh) if doc is not None
+                  for r in doc["archive"]
+                  if r.get("gates", {}).get("C", {}).get("ratio") is not None]
+        if ratios:
+            e(f"  - 聚合被记账比例：min {min(ratios):.4f} / max {max(ratios):.4f}"
+              f"（阈值 ≥ 0.95）")
+        n_fail = sum(c.get("fail", 0) for c in gc_stats.values())
+        if n_fail == 0:
+            e("  - 没有候选因 Gate C 被淘汰，即所有候选的墙钟归因都完整。")
+            e("    未记账的部分现在由 `KernelPhase::kSolverSide` 桶测出并计费")
+            e("    （实装前它占总墙钟 4.5% 且完全免费，见 §15.10）。")
+        else:
+            e(f"  - **{n_fail} 个候选因 Gate C 被淘汰**：有可观成本在账本之外。")
+    else:
+        e("- Gate C：本轮没有候选跑到该闸门。")
+    e("")
+    e("- 仍未闭合的一项：`ActionCost`（fitness 的 cost 键）刻意排除 `kWall`，")
+    e("  因为毫秒与动作计数混在一个和里不可解释。墙钟由 `budget.limit[kWall]`")
+    e("  作为**硬上限**约束（现为 30 s/案，实测远低于此），因此「烧时间」会被")
+    e("  预算截断而不是被 cost 键惩罚。两者的分工是：预算管上界，cost 键管排序。")
     e("")
 
     report = "\n".join(lines)
