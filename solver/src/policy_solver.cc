@@ -250,8 +250,12 @@ k::Solution PolicySolver::Run(k::SolverApi& api,
   }
 
   // --- 6. 定稿自检 ---
-  // 从预留预算扣，因此即使搜索预算耗尽也能执行。
-  (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
+  //
+  // 这里**不再**自己给 kWall 记账。墙钟时间由 Kernel 在 WallGuard 里按
+  // 实测毫秒记（见 KernelRuntime::AccountWall）：Solver 无法测量 Kernel
+  // 内部的耗时，而由 Solver 申报墙钟正是「把成本挪进不计费桶」的入口——
+  // 它可以申报 0。原来那笔固定的 ChargeFinalization(kWall, 1.0) 既不是
+  // 时间也不是动作数，只是让 kWall 看起来非零。
   const k::FinalizeResult finalized = api.Finalize(solution);
   trace_.finalized_ok = finalized.contract_satisfied;
   trace_.finalize_violations = finalized.violations;

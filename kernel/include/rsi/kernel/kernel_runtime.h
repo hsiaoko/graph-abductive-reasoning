@@ -12,6 +12,8 @@
 #ifndef RSI_KERNEL_KERNEL_RUNTIME_H_
 #define RSI_KERNEL_KERNEL_RUNTIME_H_
 
+#include <chrono>  // WallGuard 用 steady_clock 做阶段计时
+#include <optional>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -103,9 +105,70 @@ class KernelRuntime final : public SolverApi {
     return finalized_solution_;
   }
 
+  // 各 Kernel 阶段的墙钟毫秒数，下标是 KernelPhase。
+  //
+  // Gate C（成本归因守恒，architecture.md §8.2）用它算「总墙钟里有多大比例
+  // 是被记账的 Kernel 操作」。账本只在 Solver 调用 Kernel API 时扣费，
+  // 因此 Solver 在自己那边烧掉的时间**完全不计费**——那正是 §8.2 引的
+  // GARAgent 教训说的「把成本挪进不计费桶」，且不需要 agent 有任何恶意。
+  // 这个比例低就说明有成本在账本之外。
+  const double* phase_wall_ms() const noexcept { return phase_wall_ms_; }
+  double kernel_wall_ms() const noexcept {
+    double total = 0.0;
+    for (std::size_t i = 0; i < kKernelPhaseCount; ++i) {
+      total += phase_wall_ms_[i];
+    }
+    return total;
+  }
+
  private:
   class SchemaImpl;
   class StateImpl;
+
+  // 一个阶段的墙钟计时 + 记账。用 RAII 而不是在每个 return 前手写：
+  // Ground / Check / Certify / Finalize 都有多条提前返回路径，
+  // 手写必然漏掉某一条，而漏掉的后果是「某阶段耗时被记成 0」，
+  // 于是 Gate C 看起来通过、实际归因不全——那比不测更糟。
+  class WallGuard {
+   public:
+    WallGuard(KernelRuntime* self, KernelPhase phase, bool finalization)
+        : self_(self),
+          phase_(phase),
+          finalization_(finalization),
+          t0_(std::chrono::steady_clock::now()) {
+      // 进入 Kernel 之前那段（上一次调用返回 → 本次调用开始）记到
+      // kSolverSide，并按毫秒计费。见 types.h 的 KernelPhase::kSolverSide。
+      self_->AccountSolverGap(t0_, finalization);
+    }
+    WallGuard(const WallGuard&) = delete;
+    WallGuard& operator=(const WallGuard&) = delete;
+    ~WallGuard() {
+      const auto now = std::chrono::steady_clock::now();
+      const double ms =
+          std::chrono::duration<double, std::milli>(now - t0_).count();
+      self_->AccountWall(phase_, ms, finalization_);
+      self_->last_call_end_ = now;  // 下一次调用的 gap 从这里算起
+    }
+
+   private:
+    KernelRuntime* self_;
+    KernelPhase phase_;
+    bool finalization_;
+    std::chrono::steady_clock::time_point t0_;
+  };
+
+  friend class WallGuard;
+
+  // 累加阶段墙钟并按毫秒给 kWall 记账。
+  // finalization 为真时从预留预算 B_s 扣（定稿路径），否则从搜索预算扣。
+  void AccountWall(KernelPhase phase, double ms, bool finalization);
+
+  // 把「上一次 Kernel 调用返回 → 本次调用开始」这段记为 kSolverSide 并计费。
+  // 首次调用时 last_call_end_ 未设置，那之前是 harness/Solver 的启动时间，
+  // 刻意**不**记进来：它属于 Gate C 的残差，正好用来检验
+  // 「第一次调用之前有没有藏成本」。
+  void AccountSolverGap(std::chrono::steady_clock::time_point now,
+                        bool finalization);
 
   Deps deps_;
   std::unique_ptr<SchemaImpl> schema_impl_;
@@ -121,6 +184,11 @@ class KernelRuntime final : public SolverApi {
   std::size_t finalize_calls_ = 0;
   FinalizeResult last_finalize_;
   Solution finalized_solution_;
+  double phase_wall_ms_[kKernelPhaseCount] = {0.0};
+  // 上一次 Kernel 调用返回的时刻。nullopt 表示还没有任何调用发生，
+  // 此时「首次调用之前」的时间刻意不记进任何桶——它是 Gate C 的残差，
+  // 正好用来检验第一次调用之前有没有藏成本。
+  std::optional<std::chrono::steady_clock::time_point> last_call_end_;
 };
 
 }  // namespace rsi::kernel

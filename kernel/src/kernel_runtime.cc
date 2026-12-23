@@ -169,6 +169,7 @@ bool BudgetExhausted(const Ledger* ledger, std::string* reason) {
 }  // namespace
 
 GroundingResult KernelRuntime::Ground(const Motif& motif) {
+  WallGuard wall(this, KernelPhase::kGround, false);
   GroundingResult out;
   ++ground_calls_;
 
@@ -247,6 +248,7 @@ GroundingResult KernelRuntime::Ground(const Motif& motif) {
 }
 
 CheckResult KernelRuntime::Check(const Objection& objection) {
+  WallGuard wall(this, KernelPhase::kCheck, false);
   CheckResult out;
   ++check_calls_;
 
@@ -336,6 +338,7 @@ CheckResult KernelRuntime::Check(const Objection& objection) {
 }
 
 CertifyResult KernelRuntime::Certify(const CertifyRequest& request) {
+  WallGuard wall(this, KernelPhase::kCertify, false);
   std::string reason;
   if (BudgetExhausted(deps_.ledger, &reason)) {
     CertifyResult blocked;
@@ -353,6 +356,7 @@ CertifyResult KernelRuntime::Certify(const CertifyRequest& request) {
 }
 
 AssembleResult KernelRuntime::Assemble(const Chain& chain) {
+  WallGuard wall(this, KernelPhase::kAssemble, false);
   AssembleResult out;
   std::string reason;
   if (BudgetExhausted(deps_.ledger, &reason)) {
@@ -382,6 +386,7 @@ AssembleResult KernelRuntime::Assemble(const Chain& chain) {
 }
 
 void KernelRuntime::Invalidate(const std::string& cause) {
+  WallGuard wall(this, KernelPhase::kInvalidate, false);
   last_invalidated_ = deps_.certificates->Invalidate(cause);
   // 失效传播本身要计费：论文 §4 把 invalidation 列为 ledger 的一个收费项。
   // 不计费的话，一个频繁触发失效的 Solver 可以把成本藏在这个动作里。
@@ -392,14 +397,28 @@ void KernelRuntime::Invalidate(const std::string& cause) {
 }
 
 bool KernelRuntime::Charge(CostComponent component, double amount) {
+  // kWall 由 Kernel 独家记账，Solver 申报一律拒绝。
+  //
+  // 墙钟只能由 Kernel 在 WallGuard 里按实测毫秒记（见 AccountWall）：
+  // Solver 测不到 Kernel 内部的耗时，而让它自报等于开两个口子——
+  // 报 0 就把成本挪进不计费桶（正是 §8.2 引的 GARAgent 教训的形态），
+  // 报非 0 就与 Kernel 的实测值重复计数，Gate C 的守恒比例随之失真。
+  // 实测该失真是每案固定 1.0 ms 的偏移，在总墙钟只有几毫秒的小案上
+  // 足以把比例从 0.999 压到 0.5 以下。
+  //
+  // 返回 false 而不另设错误通道：Charge 的契约本来就是「false = 没扣下」，
+  // 而正确的 Solver 根本不会去扣 kWall。
+  if (component == CostComponent::kWall) return false;
   return deps_.ledger->Charge(component, amount);
 }
 
 bool KernelRuntime::ChargeFinalization(CostComponent component, double amount) {
+  if (component == CostComponent::kWall) return false;  // 同 Charge
   return deps_.ledger->ChargeFinalization(component, amount);
 }
 
 FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
+  WallGuard wall(this, KernelPhase::kFinalize, true);
   FinalizeResult out;
   auto violate = [&out](const std::string& msg) {
     out.violations.push_back(msg);
@@ -523,8 +542,37 @@ FinalizeResult KernelRuntime::Finalize(const Solution& solution) {
   return out;
 }
 
+void KernelRuntime::AccountSolverGap(
+    std::chrono::steady_clock::time_point now, bool finalization) {
+  if (!last_call_end_.has_value()) return;  // 首次调用之前不计
+  const double ms = std::chrono::duration<double, std::milli>(
+                        now - last_call_end_.value())
+                        .count();
+  if (ms <= 0.0) return;
+  // 记进 kSolverSide 桶并按毫秒计费。这一段是 Solver 自己的计算，
+  // 此前完全不计费——把它免费留给 Solver，等于开一个「挪成本」的口子。
+  AccountWall(KernelPhase::kSolverSide, ms, finalization);
+}
+
+void KernelRuntime::AccountWall(KernelPhase phase, double ms,
+                                bool finalization) {
+  if (!IsValidKernelPhase(phase)) return;  // 哨兵不得写入数组
+  const std::size_t i = static_cast<std::size_t>(phase);
+  phase_wall_ms_[i] += ms;
+  if (deps_.ledger == nullptr) return;
+  // 按实测毫秒记 kWall。ε 下界对 kWall 豁免（见 Ledger::EpsilonFor），
+  // 否则一次 0.02 ms 的调用会被抬成 1.0 ms，「按毫秒记账」退化成
+  // 「按次数记账」，Gate C 的守恒比例就永远算不对。
+  if (finalization) {
+    deps_.ledger->ChargeFinalization(CostComponent::kWall, ms);
+  } else {
+    deps_.ledger->Charge(CostComponent::kWall, ms);
+  }
+}
+
 GuidanceResponse KernelRuntime::RequestGuidance(
     const GuidanceRequest& request) {
+  WallGuard wall(this, KernelPhase::kGuidance, false);
   ++guidance_calls_;
 
   GuidanceResponse response;

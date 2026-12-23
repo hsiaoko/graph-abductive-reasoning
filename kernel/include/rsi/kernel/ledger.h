@@ -82,6 +82,10 @@ class Ledger final : public LedgerView {
     return static_cast<std::size_t>(c);
   }
 
+  // 该分量适用的 ε 下界。kWall 返回 0（豁免），其余返回 budget 里的 ε。
+  // 理由见 types.h 的 Budget::min_charge_epsilon 注释。
+  double EpsilonFor(CostComponent component) const noexcept;
+
   Budget budget_;
   double search_limit_[kCostComponentCount] = {0.0};
   double reserve_limit_[kCostComponentCount] = {0.0};

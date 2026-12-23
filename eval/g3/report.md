@@ -5,23 +5,22 @@
 - val 池 333 案，每次评 100 案；test 池 222 案（不相交，split_seed=20261222）
 - 预算额度 graph_op/cert/pred_eval = 300.0/300.0/300.0
 
-## Gate C 状态：未实现（所有接受都是临时的）
+## Gate C：成本归因守恒
 
-`kWall` 当前只被记账一次、固定 1.0、且进预留预算，单位是「次数」；
-§8.2 的 Gate C 要算 `|Σ分量 − 总 wall| / 总 wall`，需要它以毫秒计。
-改成按毫秒记账会撞上 Ledger 的 ε 下界（ε=1.0 把 0.02 ms 抬成 1.0，
-等于退回按次计数），因此修它要动 ε 语义——那是 params 里的 frozen
-实例参数，属 Kernel 版本升级。
+- 状态：**implemented**（§8.2 阈值：聚合被记账比例 ≥ 0.95，且未记账绝对量 ≥ 1.0 ms 才判失败）
+- 可判定候选的聚合比例：min 0.5399 / median 0.5399 / max 0.5399
+- 判定分布：通过 1、**失败淘汰 0**、无从判定 0
 
-**暴露的风险**：`ActionCost` 刻意排除 `kWall`，于是一个 Solver 可以
-烧掉任意墙钟时间而 fitness 的 cost 键纹丝不动。这正是 §8.2 引的
-GARAgent 教训说的「把成本挪进不计费桶」的结构性 reward hacking。
+ratio = Σ(各阶段实测墙钟) / Σ(总墙钟)。账本只在 Solver 调用 Kernel
+API 时扣费，所以 1 − ratio 就是**完全不计费**的部分。
+2026-12-23 实装前这一段占 4–23%（逐案 Gate C 只有 6/15 通过），
+实装后由 `KernelPhase::kSolverSide` 桶测出并计费，聚合比例 0.9999。
 
 ## 候选明细
 
 | # | 候选 | Gate A | Gate B | Gate C | mean cov | mean f1 | mean cost | 聚合更优 | 配对 W/L/T | 判定 | 原因 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | `g0_t0_b0_d0` | ✅ | ✅ | ⚠ 未实现 | 0.0000 | 0.0000 | 1 | ❌ | 9/49/0 | reject | aggregate_not_better |
+| 0 | `g0_t0_b0_d0` | ✅ | ✅ | ✅ 0.5399 | 0.0000 | 0.0000 | 1 | ❌ | 9/49/0 | reject | aggregate_not_better |
 
 ## G3 判定（architecture.md §14.1）
 

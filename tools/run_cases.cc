@@ -301,7 +301,11 @@ const char* const kColumns =
     "reserve_graph_op\treserve_model_call\treserve_predicate_eval\t"
     "reserve_certificate\treserve_invalidation\treserve_wall\t"
     "wall_ms\tanswer_text_len\tanswer_text_truncated\tanswer_text\t"
-    "golden_answer_text\tquestion_text\tfailure_reason";
+    "golden_answer_text\tquestion_text\tfailure_reason\t"
+    "gate_c_pass\tgate_c_accounted_ratio\tkernel_wall_ms\t"
+    "phase_ground_ms\tphase_check_ms\tphase_certify_ms\tphase_assemble_ms\t"
+    "phase_invalidate_ms\tphase_finalize_ms\tphase_guidance_ms\t"
+    "phase_solver_side_ms";
 
 std::size_t CountColumns(const char* header) {
   std::size_t n = 1;
@@ -357,6 +361,13 @@ class RowWriter {
 
 // 列下标。用具名常量而不是裸数字：39 列的文件里写错一个下标不会报错，
 // 只会让某个指标出现在另一列的名字下面。
+// 列下标，**严格按 kColumns 的表头顺序**。用具名常量而不是裸数字：
+// 57 列的文件里写错一个下标不会报错，只会让某个指标出现在另一列的名字下面，
+// 而 Python 侧的 DictReader 照样解析成功。
+//
+// 末尾的 kColumnCount 是终止符，使「总列数」由枚举自己推出，
+// 再与 CountColumns(kColumns) 核对——两边任何一处增删列而对不上时，
+// 启动即失败，不会产出一份列数不对的文件。
 enum Col : std::size_t {
   kCaseId = 0,
   kStatus,
@@ -386,11 +397,23 @@ enum Col : std::size_t {
   kChains,
   kClaims,
   kBudgetExhausted,
-  kSpentFirst,  // 之后 kCostComponentCount 列是搜索预算各分量
-  // 再之后 kCostComponentCount 列是预留预算 B_s 的各分量。
-  // 两组都必须输出：fitness 的 cost 键把两组合起来算，
+  kSpentFirst,     // 之后 kCostComponentCount 列是搜索预算各分量
+  // 两组分量都必须输出：fitness 的 cost 键把两组合起来算，
   // 只输出一组就无法从结果文件复算 cost，也就无法核对 fitness。
   kReserveFirst = kSpentFirst + k::kCostComponentCount,
+  kWallMs = kReserveFirst + k::kCostComponentCount,
+  kAnswerLen,
+  kAnswerTrunc,
+  kAnswerText,
+  kGoldenText,
+  kQuestion,
+  kFailureReason,
+  // --- Gate C：成本归因守恒 ---
+  kGateCPass,
+  kGateCRatio,
+  kKernelWallMs,
+  kPhaseFirst,     // 之后 kKernelPhaseCount 列是各阶段墙钟
+  kColumnCount = kPhaseFirst + k::kKernelPhaseCount,
 };
 
 }  // namespace
@@ -402,24 +425,15 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::size_t columns = CountColumns(kColumns);
-  // 两组分量列之后还有 wall_ms / answer_text_len / answer_text_truncated /
-  // answer_text / golden_answer_text / question_text / failure_reason 七列。
-  // 这条核对让「加了列忘了改表头」在启动时就失败，
-  // 而不是产出一份列数不对、Python 侧静默错位的文件。
-  const std::size_t expect = kSpentFirst + 2 * k::kCostComponentCount + 7;
-  if (expect != columns) {
+  // 表头列数与枚举终止符必须一致。不一致说明有人加了列名忘了加枚举
+  // （或反之），后果是某个指标写进另一列的名字下面，
+  // 而 Python 侧的 DictReader 照样解析成功、不报错。
+  if (columns != kColumnCount) {
     std::fprintf(stderr, "列定义与表头不一致：表头 %lu 列，枚举推出 %lu 列\n",
                  static_cast<unsigned long>(columns),
-                 static_cast<unsigned long>(expect));
+                 static_cast<unsigned long>(kColumnCount));
     return 1;
   }
-  const std::size_t kWallMs = kSpentFirst + 2 * k::kCostComponentCount;
-  const std::size_t kAnswerLen = kWallMs + 1;
-  const std::size_t kAnswerTrunc = kWallMs + 2;
-  const std::size_t kAnswerText = kWallMs + 3;
-  const std::size_t kGoldenText = kWallMs + 4;
-  const std::size_t kQuestion = kWallMs + 5;
-  const std::size_t kFailureReason = kWallMs + 6;
 
   // --- 1. 图 IR -----------------------------------------------------------
   k::GraphIr ir;
@@ -730,6 +744,12 @@ int main(int argc, char** argv) {
     row.SetEscaped(kGoldenText, instance.golden_answer_text);
     row.SetEscaped(kQuestion, instance.question_text);
     row.SetEscaped(kFailureReason, r.failure_reason);
+    row.Set(kFailureReason + 1, r.gate_c_pass);
+    row.Set(kFailureReason + 2, r.gate_c_accounted_ratio);
+    row.Set(kFailureReason + 3, r.kernel_wall_ms);
+    for (std::size_t ph = 0; ph < k::kKernelPhaseCount; ++ph) {
+      row.Set(kFailureReason + 4 + ph, r.phase_wall_ms[ph]);
+    }
     row.Write(out);
   }
   out.close();

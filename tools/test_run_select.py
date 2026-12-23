@@ -257,9 +257,54 @@ def main():
     expect(m["scorable"] == 2 and m["wins"] == 1 and m["paired_n"] == 2,
            "计数类字段原样透传")
 
-    # --- 4. Gate C 状态必须显式为未实现 ----------------------------------
-    expect(rs.GATE_C_STATUS == "not_implemented",
-           "GATE_C_STATUS 是 not_implemented（修好它之前不许改成别的）")
+    # --- 4. Gate C：状态与守恒计算 ---------------------------------------
+    expect(rs.GATE_C_STATUS == "implemented",
+           f"GATE_C_STATUS 是 implemented（实得 {rs.GATE_C_STATUS}）")
+
+    def row(wall, kern, pass_):
+        return {"status": "ok", "wall_ms": str(wall),
+                "kernel_wall_ms": str(kern), "gate_c_pass": pass_}
+
+    v, ratio, unacc, frac, detail = rs.gate_c_attribution(
+        [row(100.0, 99.9, "1"), row(50.0, 49.9, "1")])
+    expect(v == "pass" and abs(ratio - 149.8 / 150.0) < 1e-9,
+           f"全部记账时 Gate C 通过（ratio={ratio:.4f}）")
+    expect(abs(frac - 1.0) < 1e-12, "逐案通过率 1.0")
+
+    # 未记账成本超过 5% 且绝对量可观 → 必须失败。这正是 §8.2 引的
+    # GARAgent 教训：成本被挪进不计费的桶，而对着归因错误的指标做优化的
+    # 自改进循环会演化出这种策略，不需要 agent 有任何恶意。
+    v, ratio, unacc, frac, detail = rs.gate_c_attribution(
+        [row(100.0, 60.0, "0"), row(50.0, 30.0, "0")])
+    expect(v == "fail" and abs(ratio - 0.6) < 1e-9 and abs(unacc - 60.0) < 1e-9,
+           f"40%（60 ms）墙钟未记账 → Gate C 失败（ratio={ratio:.4f}）")
+    expect(abs(frac - 0.0) < 1e-12, "逐案通过率 0.0")
+
+    # 聚合比例作判据，不是逐案比例的均值：小案的总墙钟只有几毫秒，
+    # 时钟分辨率会让逐案比例剧烈抖动（实装前实测 0.773–0.966）。
+    v, ratio, _, _, _ = rs.gate_c_attribution(
+        [row(1.0, 0.5, "0"), row(1000.0, 999.0, "1")])
+    expect(v == "pass" and abs(ratio - 999.5 / 1001.0) < 1e-9,
+           "一个小案比例很差但聚合仍达标 → 通过（判据是聚合，不是逐案均值）")
+
+    # 绝对量下限：比例难看但未记账的绝对量微不足道 → 通过，且详情说明理由。
+    # 实测负对照 58 案总墙钟 0.1684 ms、比例 0.5115，那是微秒量级的时钟噪声。
+    # 若按比例判失败，负对照会被闸门挡掉，G3 就成了空洞通过。
+    v, ratio, unacc, _, detail = rs.gate_c_attribution(
+        [row(0.10, 0.05, "0"), row(0.07, 0.03, "0")])
+    expect(v == "pass" and unacc < rs.GATE_C_MIN_UNACCOUNTED_MS,
+           f"未记账 {unacc:.4f} ms 低于下限 → 通过（不是按比例判的）")
+    expect("无可藏成本" in detail,
+           "详情说明是「无可藏成本」而不是「归因良好」——两者必须可区分")
+
+    # 总墙钟为 0 → inconclusive，既不淘汰也不当通过。
+    v, ratio, unacc, frac, detail = rs.gate_c_attribution([row(0.0, 0.0, "1")])
+    expect(v == "inconclusive" and "无法判定" in detail,
+           "总墙钟为 0 → inconclusive 并说明是无法判定（不是静默通过）")
+    v, _, _, _, _ = rs.gate_c_attribution([])
+    expect(v == "inconclusive", "没有任何行 → inconclusive（不淘汰）")
+    expect(rs.GATE_C_MIN_UNACCOUNTED_MS > 0.0,
+           "绝对量下限为正（为 0 就等于没有下限，微秒噪声会判失败）")
 
     # --- 5. 跨语言核对：compare_key vs C++ CompareFitness ----------------
     cxx = os.environ.get("CXX", "g++-14")

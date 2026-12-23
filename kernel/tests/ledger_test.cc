@@ -72,6 +72,45 @@ int main() {
     Expect(ledger3.spent(kGraph) == 3.0, "大于 ε 的申报按原值扣");
   }
 
+  // --- kWall 豁免 ε（2026-12-23 起，Kernel 版本升级）--------------------
+  //
+  // kWall 记的是**实测毫秒**，ε 下界对它不适用：一次 0.02 ms 的 Ground
+  // 若被抬成 1.0 ms，「按毫秒记账」就退化成「按次数记账」，
+  // 而 Gate C 的 |Σ分量 − 总 wall| / 总 wall 就永远算不对。
+  {
+    constexpr auto kWall = k::CostComponent::kWall;
+    k::Ledger ledger(MakeBudget());
+    ledger.Charge(kWall, 0.02);
+    Expect(ledger.spent(kWall) == 0.02,
+           "kWall 按实测值扣，不被抬到 ε（0.02 ms 就是 0.02）");
+    ledger.Charge(kWall, 0.0);
+    Expect(ledger.spent(kWall) == 0.02,
+           "kWall 申报 0 不产生扣费（时间没流逝就没有成本）");
+
+    // 豁免只针对 kWall，其余分量的 ε 必须保留，
+    // 否则终止性证明的前提（每次动作严格扣减）就不成立了。
+    k::Ledger ledger2(MakeBudget());
+    ledger2.Charge(k::CostComponent::kCertificate, 0.02);
+    Expect(ledger2.spent(k::CostComponent::kCertificate) == 1.0,
+           "kCertificate 仍受 ε 约束（0.02 抬到 1.0）");
+    ledger2.Charge(k::CostComponent::kPredicateEval, 0.0);
+    Expect(ledger2.spent(k::CostComponent::kPredicateEval) == 1.0,
+           "kPredicateEval 申报 0 仍被抬到 ε");
+
+    // 终止性不依赖 kWall：kWall 扣 0 时搜索预算不递减，
+    // 但每个 Kernel 操作还会扣至少一个受 ε 约束的分量，
+    // 所以预算仍严格递减。这条断言把该论证变成可执行的形式。
+    k::Ledger ledger3(MakeBudget());
+    for (int i = 0; i < 5; ++i) {
+      ledger3.Charge(kWall, 0.0);                              // 不递减
+      ledger3.Charge(k::CostComponent::kGraphOp, 0.0);         // 递减 ε
+    }
+    Expect(ledger3.spent(kGraph) == 5.0,
+           "5 次操作各扣 ε，搜索预算严格递减 5.0（终止性由它保证）");
+    Expect(ledger3.spent(kWall) == 0.0, "同期 kWall 分文未扣");
+    Expect(ledger3.remaining(kGraph) == 4.0, "余额 9 − 5 = 4");
+  }
+
   // --- 钳制与返回值 ------------------------------------------------------
   {
     k::Ledger ledger(MakeBudget());

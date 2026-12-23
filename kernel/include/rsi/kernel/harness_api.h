@@ -364,6 +364,14 @@ int CompareFitness(const FitnessKey& a, const FitnessKey& b) noexcept;
 // 一次运行的完整结果
 // ---------------------------------------------------------------------------
 
+// Gate C 的容差，取自 architecture.md §8.2 的原文
+// 「|Σ分量 − 总 wall| / 总 wall ≤ 5%」。
+//
+// 放在这里而不是 params.h：params 里是**实例参数**（换数据集/换实验可调，
+// 属 Instance 声明），而 Gate C 的容差是**闸门定义的一部分**，
+// 改它等于改闸门本身，须走 §11.1 的人工审计路径。
+inline constexpr double kGateCTolerance = 0.05;
+
 struct RunResult {
   // K2：门槛。false 时 K1 无意义（architecture.md §5：防「不推理直接猜答案」）。
   FinalizeResult contract;  // K2
@@ -383,6 +391,24 @@ struct RunResult {
   // 分开存是为了诊断时仍能看出成本花在搜索还是定稿。
   double reserve_spent[kCostComponentCount] = {0.0};
   double total_wall_ms = 0.0;
+
+  // --- Gate C：成本归因守恒（architecture.md §8.2）-----------------------
+  //
+  // 各 Kernel 阶段的实测墙钟毫秒数，下标是 KernelPhase。
+  // 只有一个总数时，§8.2 引的那类**归因错位**完全看不见
+  // （GARAgent 曾把 HDC encode 记进 generation_wall_ms 而非 score_wall_ms，
+  //   于是一个方向被误诊为 matching locality 问题、实施后又回退）。
+  double phase_wall_ms[kKernelPhaseCount] = {0.0};
+  // 上述各阶段之和，即「被账本记账的墙钟」。
+  double kernel_wall_ms = 0.0;
+  // kernel_wall_ms / total_wall_ms。账本只在 Solver 调 Kernel API 时扣费，
+  // 所以 1 − 本值 就是 Solver 在 Kernel 之外烧掉、**完全不计费**的比例。
+  double gate_c_accounted_ratio = 0.0;
+  // |1 − gate_c_accounted_ratio| ≤ kGateCTolerance。
+  //
+  // total_wall_ms 为 0（时钟分辨率不足）时判**不通过**：
+  // 「测不出来」与「测出来没问题」必须可区分，否则 Gate C 形同不存在。
+  bool gate_c_pass = false;
 
   // 内部度量的实际取值。unknown 用 Score 表达，不会被压成 0。
   struct MetricReading {

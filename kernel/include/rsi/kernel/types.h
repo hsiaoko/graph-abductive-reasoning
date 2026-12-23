@@ -232,8 +232,62 @@ struct Budget {
   double finalization_reserve_ratio = 0.0;
 
   // ledger 对每个动作收取的下界 ε > 0，保证严格预算进展 → 终止。
+  //
+  // **kWall 豁免这条下界**（2026-12-23 起，Kernel 版本升级）。
+  // ε 的唯一目的是防止 Solver 申报 0 成本从而无限循环；而 kWall 记的是
+  // **实测经过的毫秒数**，时间本身严格递增，不需要人为下界来保证进展。
+  // 若不豁免，一次 0.02 ms 的 Ground 会被抬成 1.0 ms，
+  // 于是「按毫秒记账」退化成「按次数记账」，Gate C 的
+  // |Σ分量 − 总 wall| / 总 wall 就永远算不对。
+  //
+  // 终止性不受影响：每个 Kernel 操作除了 kWall 还会扣至少一个
+  // 受 ε 约束的分量（Ground/Check 扣 kGraphOp 与 kPredicateEval，
+  // Certify 扣 kCertificate，Assemble 扣 kPredicateEval，
+  // Finalize 扣 kCertificate），所以搜索预算仍严格递减。
   double min_charge_epsilon = 1.0;
 };
+
+// Kernel 的各次调用阶段。Gate C（成本归因守恒，architecture.md §8.2）
+// 按它归因墙钟时间。
+//
+// 为什么需要按阶段而不是只有一个总墙钟：§8.2 引的 GARAgent 误诊正是
+// **归因错位**——`SelectionPriorityForCandidate` 在 `GenerateStar` 内被调用，
+// HDC encode 成本被记进 `generation_wall_ms` 而非 `score_wall_ms`，
+// 于是一个方向被诊断为「matching locality」问题、实施后又回退。
+// 只有一个总数时，这类错位完全看不见。
+//
+// 放在 types.h 而不是 harness_api.h，理由与 Budget 相同：
+// KernelRuntime（Kernel 内部）要按它累加，而 harness_api.h 是 golden 侧头文件。
+enum class KernelPhase : std::uint8_t {
+  kGround,
+  kCheck,
+  kCertify,
+  kAssemble,
+  kInvalidate,
+  kFinalize,
+  kGuidance,
+  // 两次 Kernel 调用**之间**的时间，即 Solver 自己在跑的时间
+  // （遍历 grounding、构造 motif 与 chain、合成答案文本）。
+  //
+  // 必须有这个桶，否则 Solver 自身的计算完全不计费：账本只在 Solver 调用
+  // Kernel API 时扣费，于是「把活挪到两次调用之间做」是免费的。
+  // 实测（30 案，all 变体）未记账比例达 4–23%，逐案 Gate C 只有 6/15 通过，
+  // 未记账的部分几乎全是这一类。
+  //
+  // 这正是 §8.2 引的 GARAgent 教训的形态——成本被挪进不计费的桶，
+  // 而对着归因错误的指标做优化的自改进循环会**演化出**这种策略，
+  // 不需要 agent 有任何恶意。
+  kSolverSide,
+  kCount,  // 哨兵，不是合法阶段
+};
+
+inline constexpr std::size_t kKernelPhaseCount =
+    static_cast<std::size_t>(KernelPhase::kCount);
+
+inline constexpr bool IsValidKernelPhase(KernelPhase p) noexcept {
+  return static_cast<std::uint8_t>(p) <
+         static_cast<std::uint8_t>(KernelPhase::kCount);
+}
 
 }  // namespace rsi::kernel
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <sstream>
 #include <utility>
 
@@ -84,7 +85,12 @@ Budget DefaultBudget(double scale) noexcept {
       20000.0 * scale;
   b.limit[static_cast<std::size_t>(CostComponent::kInvalidation)] =
       1000.0 * scale;
-  b.limit[static_cast<std::size_t>(CostComponent::kWall)] = 1000.0 * scale;
+  // kWall 的单位是**毫秒**（2026-12-23 起，此前是「次数」，每案固定 1.0）。
+  // 额度取 30 s/案：它是一个真正的超时保护，不是难度旋钮。
+  // 刻意给得宽松，否则它会先于其他分量成为约束，
+  // 于是「预算变紧」与「时间不够」两件事混在一起，变体间的分差归因不到策略。
+  // 实测全量 555 案共 3.1 s，单案远低于此。
+  b.limit[static_cast<std::size_t>(CostComponent::kWall)] = 30000.0 * scale;
   // ε 与 B_s 比例取自 params，是 frozen 实例参数，**不随 scale 变**：
   // ε 变小会破坏终止性证明的前提，B_s 比例变了会让定稿付不起。
   // 缩放实验只该改额度，不该改这两个。
@@ -303,8 +309,12 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
     return result;
   }
 
-  const auto t0 = std::chrono::steady_clock::now();
-
+  // --- 装配 Kernel 部件。这段时间**不计入** total_wall_ms ---
+  //
+  // §8.2 要求「所有候选与基线用同一 wall 口径，图加载 / 服务启动 /
+  // cold-start 单独报」。把 CertificateStore 与 KernelRuntime 的构造算进
+  // 每案墙钟，会让 Gate C 的分母混入与被测 Solver 无关的固定开销，
+  // 而那个开销不随策略变化，只会稀释比例、让 Gate C 更容易通过。
   Ledger ledger(instance.budget);
   CertificateStore store(ir->graph, instance.masked_facts,
                          instance.graph_version);
@@ -319,8 +329,9 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
   deps.trusted_rules_empty = instance.trusted_rules.empty();
   KernelRuntime api(deps);
 
+  // total_wall_ms 只包住一次推理本身。
+  const auto t0 = std::chrono::steady_clock::now();
   const Solution returned = solver->Run(api, instance.observation);
-
   const auto t1 = std::chrono::steady_clock::now();
   result.total_wall_ms =
       std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -362,6 +373,35 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
 
   ledger.ExportSpent(result.spent);
   ledger.ExportReserveSpent(result.reserve_spent);
+
+  // --- Gate C：成本归因守恒（architecture.md §8.2）---
+  //
+  // 账本只在 Solver 调用 Kernel API 时扣费，所以「被记账的墙钟」=
+  // 各 Kernel 阶段实测耗时之和。它与总墙钟的差就是 Solver 在 Kernel
+  // 之外烧掉的时间——那部分**完全不计费**。
+  //
+  // 这正是 §8.2 引的 GARAgent 教训的形态：成本被记进错的桶（或干脆没记），
+  // 而对着归因错误的指标做优化的自改进循环，会演化出把成本挪进不计费桶的
+  // 策略，不需要 agent 有任何恶意。
+  //
+  // 阈值 5% 直接取自 §8.2 的原文 |Σ分量 − 总 wall| / 总 wall ≤ 5%。
+  for (std::size_t i = 0; i < kKernelPhaseCount; ++i) {
+    result.phase_wall_ms[i] = api.phase_wall_ms()[i];
+  }
+  result.kernel_wall_ms = api.kernel_wall_ms();
+  if (result.total_wall_ms > 0.0) {
+    result.gate_c_accounted_ratio =
+        result.kernel_wall_ms / result.total_wall_ms;
+    // 比例不可能 > 1（阶段计时都发生在总计时区间内），
+    // 但若真出现了，说明两处时钟口径不一致，同样判失败而不是静默通过。
+    result.gate_c_pass =
+        std::fabs(1.0 - result.gate_c_accounted_ratio) <= kGateCTolerance;
+  } else {
+    // 总墙钟为 0 意味着分辨率不足，无法判定。判为不通过而不是通过：
+    // 「测不出来」与「测出来没问题」必须可区分，否则 Gate C 形同不存在。
+    result.gate_c_accounted_ratio = 0.0;
+    result.gate_c_pass = false;
+  }
   result.guidance_calls = api.guidance_calls();
   result.guidance_fallbacks = api.guidance_fallbacks();
   result.guidance_rejected = api.guidance_rejected();

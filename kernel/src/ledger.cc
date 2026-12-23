@@ -32,18 +32,29 @@ bool ApplyCharge(double amount, double epsilon, double limit, double* spent) {
 
 }  // namespace
 
+double Ledger::EpsilonFor(CostComponent component) const noexcept {
+  // kWall 豁免 ε 下界，理由见 types.h 的 Budget::min_charge_epsilon 注释：
+  // ε 存在的唯一目的是防止申报 0 成本导致无限循环，而 kWall 记的是实测
+  // 毫秒数、本身严格递增。不豁免的话一次 0.02 ms 的调用会被抬成 1.0 ms，
+  // 「按毫秒记账」就退化成「按次数记账」，Gate C 永远算不对。
+  //
+  // 终止性不受影响：每个 Kernel 操作还会扣至少一个受 ε 约束的分量
+  // （见 kernel_runtime.cc 各方法），搜索预算仍严格递减。
+  return component == CostComponent::kWall ? 0.0 : budget_.min_charge_epsilon;
+}
+
 bool Ledger::Charge(CostComponent component, double amount) {
   // 非法分量（含哨兵 kCount）不得写入数组，否则是越界写。
   if (!IsValidCostComponent(component)) return false;
   const std::size_t i = Index(component);
-  return ApplyCharge(amount, budget_.min_charge_epsilon, search_limit_[i],
+  return ApplyCharge(amount, EpsilonFor(component), search_limit_[i],
                      &spent_[i]);
 }
 
 bool Ledger::ChargeFinalization(CostComponent component, double amount) {
   if (!IsValidCostComponent(component)) return false;
   const std::size_t i = Index(component);
-  return ApplyCharge(amount, budget_.min_charge_epsilon, reserve_limit_[i],
+  return ApplyCharge(amount, EpsilonFor(component), reserve_limit_[i],
                      &reserve_spent_[i]);
 }
 

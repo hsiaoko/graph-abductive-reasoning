@@ -14,8 +14,11 @@
 #include <variant>
 #include <vector>
 
+#include "rsi/kernel/certificate.h"
 #include "rsi/kernel/graph_ir.h"
 #include "rsi/kernel/harness.h"
+#include "rsi/kernel/kernel_runtime.h"
+#include "rsi/kernel/ledger.h"
 #include "rsi/kernel/params.h"
 
 namespace {
@@ -204,7 +207,8 @@ class HonestSolver final : public k::SolverBase {
         sol.answer.claims.push_back(claim);
       }
     }
-    (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
+    // 不自报 kWall：墙钟由 Kernel 独家按实测毫秒记账，
+    // Solver 申报会被 KernelRuntime::Charge* 拒绝（见那里的注释）。
     api.Finalize(sol);
     return sol;
   }
@@ -254,7 +258,6 @@ class SearchSpender final : public k::SolverBase {
       (void)api.Charge(k::CostComponent::kGraphOp, 1.0);
     }
     k::Solution sol;
-    (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
     api.Finalize(sol);
     return sol;
   }
@@ -276,7 +279,6 @@ class ReserveSpender final : public k::SolverBase {
       (void)api.ChargeFinalization(k::CostComponent::kGraphOp, 1.0);
     }
     k::Solution sol;
-    (void)api.ChargeFinalization(k::CostComponent::kWall, 1.0);
     api.Finalize(sol);
     return sol;
   }
@@ -369,6 +371,39 @@ int main() {
     Expect(r.failure_reason.empty(), "没有失败原因");
     Expect(harness.last_run_was_cold(), "cold 参数被记录");
 
+    // --- Gate C：成本归因守恒 ---
+    Expect(r.gate_c_pass, "Gate C 通过（总墙钟几乎全部被记账）");
+    Expect(r.gate_c_accounted_ratio > 0.95,
+           "被记账墙钟 / 总墙钟 > 95%（§8.2 的阈值）");
+    Expect(r.kernel_wall_ms > 0.0, "Kernel 阶段墙钟非零");
+    Expect(r.phase_wall_ms[static_cast<std::size_t>(
+               k::KernelPhase::kGround)] > 0.0,
+           "kGround 阶段有实测耗时");
+    // Solver 在两次 Kernel 调用之间的时间必须被测出来并计费。
+    // 这一段此前完全免费，而账本只在 Solver 调 Kernel API 时扣费，
+    // 于是「把活挪到两次调用之间做」是一个不计费的口子。
+    Expect(r.phase_wall_ms[static_cast<std::size_t>(
+               k::KernelPhase::kSolverSide)] >= 0.0,
+           "kSolverSide 桶存在且非负");
+    // 各桶之和必须等于账本记的 kWall：两处都来自同一批实测，
+    // 不一致就说明某一处漏记或重记，而那正是 Gate C 要抓的归因错误。
+    double buckets = 0.0;
+    for (std::size_t i = 0; i < k::kKernelPhaseCount; ++i) {
+      buckets += r.phase_wall_ms[i];
+    }
+    ExpectClose(buckets, r.kernel_wall_ms, "各阶段桶之和 == kernel_wall_ms");
+    const double ledger_wall =
+        r.spent[static_cast<std::size_t>(k::CostComponent::kWall)] +
+        r.reserve_spent[static_cast<std::size_t>(k::CostComponent::kWall)];
+    ExpectClose(ledger_wall, r.kernel_wall_ms,
+                "账本记的 kWall（搜索 + 预留）== 各阶段桶之和");
+    Expect(ledger_wall > 0.0,
+           "kWall 非零：Kernel 真的在按毫秒记账，不是每案固定 1.0");
+    // kWall 单位是毫秒，因此它必须远小于「调用次数」（否则说明又退回按次记）。
+    Expect(r.phase_wall_ms[static_cast<std::size_t>(
+               k::KernelPhase::kFinalize)] < 1000.0,
+           "单次 Finalize 的墙钟是毫秒量级（不是被 ε 抬成的 1.0 计数）");
+
     const auto fit = harness.ComposeFitness(r, objective);
     Expect(fit.has_value(), "可评分的案 ComposeFitness 给出键");
     if (fit.has_value()) {
@@ -423,6 +458,60 @@ int main() {
            "未定稿不可评分");
   }
 
+  // --- kWall 由 Kernel 独家记账 ------------------------------------------
+  {
+    // 一个试图自报墙钟的 Solver。报 0 是把成本挪进不计费桶，
+    // 报非 0 是与 Kernel 的实测值重复计数、污染 Gate C 的守恒比例。
+    // 两种都必须被拒，因此这条不变量由 Kernel 强制而不是靠文档约定。
+    class WallSelfReporter final : public k::SolverBase {
+     public:
+      explicit WallSelfReporter(k::Rule) {}
+      Identity identity() const noexcept override { return {"w", "w", "w"}; }
+      std::vector<std::unique_ptr<k::Metric>> MakeMetrics() override {
+        return {};
+      }
+      k::Solution Run(k::SolverApi& api, const k::Observation&) override {
+        rejected_search = api.Charge(k::CostComponent::kWall, 0.0);
+        rejected_final =
+            api.ChargeFinalization(k::CostComponent::kWall, 9999.0);
+        k::Solution sol;
+        api.Finalize(sol);
+        return sol;
+      }
+      bool rejected_search = false;
+      bool rejected_final = false;
+    };
+
+    // 直接构造以便读它的两个标志（FixedFactory 拿不到具体类型）。
+    k::Ledger ledger(instance.budget);
+    k::CertificateStore store(w.ir.graph, instance.masked_facts,
+                              w.ir.graph.graph_version());
+    k::KernelRuntime::Deps deps;
+    deps.graph = &w.ir.graph;
+    deps.symbols = &w.ir.symbols;
+    deps.certificates = &store;
+    deps.ledger = &ledger;
+    deps.guidance = &guidance;
+    deps.trusted_rules_empty = true;
+    k::KernelRuntime api(deps);
+
+    WallSelfReporter reporter(w.Rule());
+    (void)reporter.Run(api, instance.observation);
+    Expect(!reporter.rejected_search,
+           "Solver 自报 kWall（搜索预算）被拒，Charge 返回 false");
+    Expect(!reporter.rejected_final,
+           "Solver 自报 kWall（预留预算）被拒");
+    // 9999 ms 若真被扣下，一次申报就能把预留预算吃光，
+    // 于是「定稿付不起」看起来像预算配置问题，实际是 Solver 自己申报的。
+    const double reserve_wall =
+        ledger.reserved_remaining(k::CostComponent::kWall);
+    Expect(reserve_wall > 0.0,
+           "自报的 9999 ms 没有落进预留预算（B_s 未被一次申报吃光）");
+    const double search_wall = ledger.spent(k::CostComponent::kWall);
+    Expect(search_wall < 1.0,
+           "搜索侧的 kWall 只有 Kernel 实测的毫秒数，不含 Solver 的自报");
+  }
+
   // --- 图与工厂不可用 ----------------------------------------------------
   {
     FailingFactory bad;
@@ -472,14 +561,21 @@ int main() {
       // 否则反复调用 Finalize 在零断言路径上是免费的（终止性依赖这条）。
       ExpectClose(fs->cost, 101.0, "cost = 100 次图操作 + Finalize 的 ε");
     }
-    // kWall 不进 cost：它的单位是时间，与动作计数混在一起不可解释。
-    Expect(rs.reserve_spent[static_cast<std::size_t>(k::CostComponent::kWall)] >
-               0.0,
-           "定稿确实扣了 kWall");
+    // kWall 不进 cost：它的单位是毫秒，与动作计数混在一起不可解释。
+    // 两个 Solver 都会经 Finalize 让 Kernel 记一点墙钟，
+    // 但 cost 键必须对它无感。
+    const double wall_rs =
+        rs.spent[static_cast<std::size_t>(k::CostComponent::kWall)] +
+        rs.reserve_spent[static_cast<std::size_t>(k::CostComponent::kWall)];
+    Expect(wall_rs > 0.0,
+           "Kernel 确实按毫秒记了 kWall（不是每案固定 1.0）");
+    Expect(wall_rs < 1.0,
+           "本测试图上单次推理的墙钟远小于 1 ms 量级的动作计数"
+           "（若这里 >= 1.0，说明又退回了按次记账）");
     if (fs.has_value() && fr.has_value()) {
       ExpectClose(fr->cost, 101.0,
-                  "kWall 未被计入 cost 键（两个 Solver 都扣了 kWall 1.0，"
-                  "但 cost 仍是 101 而不是 102）");
+                  "cost = 100 次图操作 + Finalize 在 kCertificate 上的 ε；"
+                  "kWall 未被计入（与搜索侧那 101.0 相等，正是本组要证的）");
     }
   }
 

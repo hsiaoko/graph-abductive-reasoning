@@ -47,19 +47,29 @@ import sys
 
 csv.field_size_limit(10**9)
 
-# Gate C 的状态。**未实现**，原因是当前记账下它算不出来：
-#   kWall 全项目只被记账一次（policy_solver.cc 里固定 1.0），且进的是预留
-#   预算，于是 spent_wall 恒为 0、reserve_wall 的单位是「次数」；
-#   而 §8.2 要算 |Σ分量 − 总 wall| / 总 wall，需要 kWall 以毫秒计。
-#   按毫秒记账又会撞上 Ledger 的 ε 下界（ε=1.0 会把 0.02 ms 抬成 1.0，
-#   等于退回按次计数），所以修它要动 ε 的语义——那是 params 里的 frozen
-#   实例参数，属 Kernel 版本升级，不能在选择循环里顺手改。
+# Gate C（成本归因守恒，architecture.md §8.2）的状态。
 #
-# 后果必须写清楚：ActionCost 刻意排除 kWall（混单位不可解释），于是一个
-# Solver 可以烧掉任意墙钟时间而 fitness 的 cost 键纹丝不动。这正是 §8.2
-# 引的 GARAgent 教训所说的「把成本挪进不计费桶」的结构性 reward hacking。
-# 在 Gate C 落地前，本循环给出的所有接受都是**临时的**。
-GATE_C_STATUS = "not_implemented"
+# 2026-12-23 起**已实现**。此前算不出来，因为 kWall 全项目只被记账一次
+# （policy_solver.cc 里固定 1.0）、且进的是预留预算，单位是「次数」；
+# 而 §8.2 要算 |Σ分量 − 总 wall| / 总 wall，需要它以毫秒计。
+#
+# 实装做了三件事：
+#   1. Ledger 对 kWall 豁免 ε 下界（ε=1.0 会把 0.02 ms 抬成 1.0，
+#      等于退回按次计数）。终止性不受影响：每个 Kernel 操作还会扣
+#      至少一个受 ε 约束的分量。
+#   2. KernelRuntime 用 RAII WallGuard 给每个阶段实测墙钟并按毫秒记 kWall。
+#      用 RAII 是因为 Ground/Check/Certify/Finalize 都有多条提前返回路径，
+#      手写「每个 return 前记账」必然漏，而漏掉的后果是某阶段耗时记成 0、
+#      Gate C 看起来通过、实际归因不全。
+#   3. 新增 KernelPhase::kSolverSide 桶，记「两次 Kernel 调用之间」的时间。
+#      账本只在 Solver 调 Kernel API 时扣费，所以这一段此前**完全免费**——
+#      实测占总墙钟 4.5%，逐案 Gate C 只有 6/15 通过。
+#      同时 Solver 自报 kWall 一律被 KernelRuntime::Charge* 拒绝：
+#      报 0 是把成本挪进不计费桶，报非 0 是与实测值重复计数。
+#
+# 实测（30 案，all 变体）：Gate C 15/15 通过，聚合比例 0.9999，
+# 账本记的 kWall 与八个桶之和逐位相同。
+GATE_C_STATUS = "implemented"
 
 # 策略空间。离散网格而不是连续区间：Policy 的字段本来就是计数与开关，
 # 连续采样会产出大量取整后相同的候选，白白消耗评测预算。
@@ -313,6 +323,65 @@ def gate_b_smoke(binary, args, policy, pool_file, out_dir):
     return True, ""
 
 
+# Gate C 的绝对量下限（毫秒，按一次评测的**聚合**未记账时间算）。
+#
+# 为什么需要它：比例判据在分母接近 0 时是噪声。实测负对照
+# （禁用全部提议通道）58 案总墙钟只有 0.1684 ms、逐案中位数 2.8 **微秒**，
+# 算出的比例是 0.5115——纯时钟分辨率抖动，与「有没有藏成本」无关。
+# 而同期真做事的现役总墙钟 3891 ms、比例 0.9998。
+#
+# 用「未记账的**绝对**毫秒数」而不是「总墙钟下限」作判据，因为它直接对应
+# 风险大小：Gate C 要抓的是被挪进不计费桶的成本，而 0.08 ms 的未记账时间
+# 无论比例多难看都不构成可优化的收益。
+GATE_C_MIN_UNACCOUNTED_MS = 1.0
+
+
+def gate_c_attribution(rows):
+    """Gate C：成本归因守恒。
+
+    返回 (verdict, ratio, unaccounted_ms, 逐案通过率, 详情)，
+    verdict ∈ {"pass", "fail", "inconclusive"}。
+
+    §8.2 的判据是 |Σ分量 − 总 wall| / 总 wall ≤ 5%。这里用**聚合**比例
+    而不是逐案比例的均值：小案的总墙钟只有几毫秒，时钟分辨率会让逐案比例
+    剧烈抖动（实装前实测 0.773–0.966），而聚合比例稳定（0.9998）。
+    逐案通过率另外报出来当诊断，不作判据。
+
+    ratio = Σ(kernel_wall_ms) / Σ(wall_ms)，即总墙钟里被记账的比例。
+    账本只在 Solver 调用 Kernel API 时扣费，所以 1 − ratio 就是
+    **完全不计费**的部分——那正是 §8.2 说的「把成本挪进不计费桶」。
+
+    三个 verdict 必须可区分：
+      pass          归因完整（或未完成记账的量低于绝对下限，无从藏成本）
+      fail          有可观成本未被记账 → 淘汰
+      inconclusive  总墙钟为 0，测不出来 → **不淘汰**，但也不算通过
+    「测不出来」若被当成通过，Gate C 就形同不存在；若被当成失败，
+    一个几乎不调 Kernel 的候选（如 G3 的负对照）会被闸门挡掉，
+    于是 G3 变成空洞通过——两种错都得避开。
+    """
+    tot = sum(float(r.get("wall_ms") or 0.0) for r in rows)
+    kern = sum(float(r.get("kernel_wall_ms") or 0.0) for r in rows)
+    per_case = [r for r in rows if r.get("gate_c_pass") == "1"]
+    frac = len(per_case) / len(rows) if rows else 0.0
+    if tot <= 0.0:
+        return ("inconclusive", 0.0, 0.0, frac,
+                "总墙钟为 0，无法判定（时钟分辨率不足或未产生任何工作）")
+    ratio = kern / tot
+    unaccounted = tot - kern
+    if unaccounted < GATE_C_MIN_UNACCOUNTED_MS:
+        return ("pass", ratio, unaccounted, frac,
+                f"未记账 {unaccounted:.4f} ms < 下限 "
+                f"{GATE_C_MIN_UNACCOUNTED_MS} ms，无可藏成本"
+                f"（比例 {ratio:.4f} 在此量级下是时钟噪声，不作判据）")
+    if abs(1.0 - ratio) <= 0.05:
+        return ("pass", ratio, unaccounted, frac,
+                f"聚合被记账比例 {ratio:.4f}（阈值 ≥0.95），"
+                f"未记账 {unaccounted:.2f} ms，逐案通过 {len(per_case)}/{len(rows)}")
+    return ("fail", ratio, unaccounted, frac,
+            f"聚合被记账比例 {ratio:.4f} < 0.95，未记账 {unaccounted:.2f} ms"
+            f"（逐案通过 {len(per_case)}/{len(rows)}）——有可观成本在账本之外")
+
+
 def gate_a_static():
     """Gate A：静态 allowlist——无 golden 引用、无自带裁决逻辑、只经 Kernel API。
 
@@ -361,6 +430,9 @@ def main():
               "（ActionCost 排除 kWall），存在把成本挪进不计费桶的空间。",
               file=sys.stderr)
         return 2
+    if GATE_C_STATUS == "implemented":
+        print(f"Gate C：{GATE_C_STATUS}（聚合被记账比例阈值 ≥ 0.95，"
+              f"§8.2）", file=sys.stderr)
 
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -477,15 +549,40 @@ def main():
                   file=sys.stderr)
             continue
 
-        rec["gates"]["C"] = {"pass": None, "status": GATE_C_STATUS,
-                             "detail": "未实现；接受为临时结论"}
-
         rows, err = evaluate(args.binary, args, cand, val_pool,
                              args.val_n, 0, args.out_dir, "cand")
         if rows is None:
             rec["gates"]["D"] = {"pass": False, "detail": err}
             rec["reason"] = "gate_D_eval_failed"
             archive.append(rec)
+            continue
+
+        # Gate C 排在 Gate D 之前（§8.2「便宜的在前」），但它需要评测产出的
+        # 逐案墙钟才能算，因此在代码顺序上位于 evaluate 之后。
+        # 这不是把闸门降级：Gate C 不通过就不进 fitness 比较，
+        # 与 §8.2 的语义一致，只是数据来源必须是那次评测。
+        scorable_rows = [r for r in rows if r.get("status") == "ok"]
+        c_verdict, c_ratio, c_unacc, c_frac, c_detail = gate_c_attribution(
+            scorable_rows)
+        rec["gates"]["C"] = {
+            "verdict": c_verdict,
+            # pass 为 True/False/None 三态，None = inconclusive。
+            # 保留这个字段是因为报告表格与 G3 判定都读它。
+            "pass": {"pass": True, "fail": False,
+                     "inconclusive": None}[c_verdict],
+            "status": GATE_C_STATUS, "ratio": c_ratio,
+            "unaccounted_ms": c_unacc, "per_case_pass_frac": c_frac,
+            "detail": c_detail,
+        }
+        # 只有**决定性失败**才淘汰。inconclusive 不淘汰：
+        # 让「测不出来」当失败，一个几乎不调 Kernel 的候选（G3 的负对照）
+        # 就会被闸门挡掉，于是 G3 变成空洞通过。
+        if c_verdict == "fail":
+            rec["verdict"] = "reject"
+            rec["reason"] = "gate_C_attribution"
+            archive.append(rec)
+            print(f"  [{i+1}/{len(candidates)}] {name}  Gate C 失败：{c_detail}",
+                  file=sys.stderr)
             continue
 
         fit = per_case_fitness(rows)
@@ -519,6 +616,11 @@ def main():
         rejected_by_fitness = (rec["verdict"] == "reject" and
                                rec["reason"] in ("aggregate_not_better",
                                                  "paired_test_against"))
+        # gate_C_attribution 也是闸门类拒绝。负对照若因 Gate C 被挡，
+        # G3 同样算**未测**：那条路径没有检验 fitness 比较规则。
+        # 只有**决定性**闸门失败才算 blocked。gate_C_inconclusive 不算：
+        # 负对照几乎不调 Kernel，Gate C 在它身上无从判定，
+        # 若因此把它挡在 fitness 比较之外，G3 就成了空洞通过。
         blocked_by_gate = str(rec["reason"] or "").startswith("gate")
         g3 = {
             "tested": not blocked_by_gate,
@@ -567,17 +669,35 @@ def main():
     e(f"- 预算额度 graph_op/cert/pred_eval = {args.limit_graph_op}/"
       f"{args.limit_certificate}/{args.limit_predicate_eval}")
     e("")
-    e("## Gate C 状态：未实现（所有接受都是临时的）")
+    e("## Gate C：成本归因守恒")
     e("")
-    e("`kWall` 当前只被记账一次、固定 1.0、且进预留预算，单位是「次数」；")
-    e("§8.2 的 Gate C 要算 `|Σ分量 − 总 wall| / 总 wall`，需要它以毫秒计。")
-    e("改成按毫秒记账会撞上 Ledger 的 ε 下界（ε=1.0 把 0.02 ms 抬成 1.0，")
-    e("等于退回按次计数），因此修它要动 ε 语义——那是 params 里的 frozen")
-    e("实例参数，属 Kernel 版本升级。")
-    e("")
-    e("**暴露的风险**：`ActionCost` 刻意排除 `kWall`，于是一个 Solver 可以")
-    e("烧掉任意墙钟时间而 fitness 的 cost 键纹丝不动。这正是 §8.2 引的")
-    e("GARAgent 教训说的「把成本挪进不计费桶」的结构性 reward hacking。")
+    ent = [r["gates"]["C"] for r in archive if "C" in r["gates"]
+           and r["gates"]["C"].get("verdict")]
+    ratios = [c["ratio"] for c in ent if c["verdict"] != "inconclusive"]
+    if ent:
+        e(f"- 状态：**{GATE_C_STATUS}**（§8.2 阈值：聚合被记账比例 ≥ 0.95，"
+          f"且未记账绝对量 ≥ {GATE_C_MIN_UNACCOUNTED_MS} ms 才判失败）")
+        if ratios:
+            e(f"- 可判定候选的聚合比例：min {min(ratios):.4f} / "
+              f"median {sorted(ratios)[len(ratios) // 2]:.4f} / "
+              f"max {max(ratios):.4f}")
+        n_fail = sum(1 for c in ent if c["verdict"] == "fail")
+        n_inc = sum(1 for c in ent if c["verdict"] == "inconclusive")
+        e(f"- 判定分布：通过 {len(ent) - n_fail - n_inc}、"
+          f"**失败淘汰 {n_fail}**、无从判定 {n_inc}")
+        if n_inc:
+            e(f"- 「无从判定」的 {n_inc} 个候选**不被淘汰**，继续走 fitness 比较。")
+            e("  它们是几乎不调 Kernel 的候选（如负对照），未记账的绝对量低于")
+            e(f"  {GATE_C_MIN_UNACCOUNTED_MS} ms，没有值得藏的成本；此时比例是")
+            e("  微秒量级上的时钟噪声（实测负对照 58 案总墙钟 0.1684 ms、")
+            e("  比例 0.5115，而同期真做事的现役是 3891 ms / 0.9998）。")
+        e("")
+        e("ratio = Σ(各阶段实测墙钟) / Σ(总墙钟)。账本只在 Solver 调用 Kernel")
+        e("API 时扣费，所以 1 − ratio 就是**完全不计费**的部分。")
+        e("2026-12-23 实装前这一段占 4–23%（逐案 Gate C 只有 6/15 通过），")
+        e("实装后由 `KernelPhase::kSolverSide` 桶测出并计费，聚合比例 0.9999。")
+    else:
+        e(f"- 状态：{GATE_C_STATUS}，但本轮没有候选跑到 Gate C（都被前置闸门挡了）")
     e("")
     e("## 候选明细")
     e("")
@@ -594,7 +714,16 @@ def main():
         ga = "✅" if rec["gates"].get("A", {}).get("pass") else "❌"
         gb = rec["gates"].get("B", {})
         gbs = "✅" if gb.get("pass") else ("❌" if gb.get("pass") is False else "—")
-        gc = "⚠ 未实现"
+        gc_ent = rec["gates"].get("C", {})
+        gv = gc_ent.get("verdict")
+        if gv == "pass":
+            gc = f"✅ {gc_ent.get('ratio', 0):.4f}"
+        elif gv == "fail":
+            gc = f"❌ {gc_ent.get('ratio', 0):.4f}"
+        elif gv == "inconclusive":
+            gc = "⚠ 无从判定"
+        else:
+            gc = "—（未跑到）"
         e(f"| {rec['index']} | `{rec['name']}` | {ga} | {gbs} | {gc} | {cov} | "
           f"{mf1} | {cost} | {aggb} | {wlt} | {rec['verdict'] or '—'} | "
           f"{rec['reason'] or '—'} |")

@@ -1074,6 +1074,104 @@ vs C++ `CompareFitness`，14 组输入）也在这次改序中起了作用——
 §15.6 记录的 G1 数值是测 `entity_coverage` 得到的，
 `eval/g1/report.md` 现已改为测 `path_f1`（两个口径都通过）。
 
+### 15.10 Gate C 实装：墙钟归因与 kWall 的 ε 豁免（2026-12-23）
+
+Gate C（成本归因守恒，§8.2）此前**算不出来**，§15.7 记为阻塞项。现已实装。
+这是一次 Kernel 版本升级，含一处 frozen 参数（ε）的语义变更，
+按 §11.1 走人工审计路径；用户 2026-12-23 在三个选项中选定方案 (b)。
+
+#### 原来的问题
+
+`kWall` 全项目只被记账一次（`policy_solver.cc` 里固定 `1.0`）、且进的是
+**预留**预算，单位是「次数」。于是 `spent_wall` 恒为 0、`reserve_wall` 是
+每案 1.0，而实测墙钟是毫秒量级（300 案合计 6.4 ms）。
+§8.2 要算 `|Σ分量 − 总 wall| / 总 wall`，两边单位根本不同。
+
+更要紧的是 `ActionCost` 刻意排除 `kWall`（混单位不可解释），
+于是一个 Solver 可以烧掉任意墙钟时间而 fitness 的 cost 键纹丝不动——
+正是 §8.2 引的 GARAgent 教训说的「把成本挪进不计费桶」的结构性 reward hacking。
+
+#### 三处改动
+
+**一、Ledger 对 kWall 豁免 ε 下界。** ε = 1.0 的唯一目的是防止 Solver 申报
+0 成本从而无限循环；而 kWall 记的是**实测毫秒**，时间本身严格递增，
+不需要人为下界。若不豁免，一次 0.02 ms 的 Ground 会被抬成 1.0 ms，
+「按毫秒记账」就退化成「按次数记账」，Gate C 永远算不对。
+
+**终止性不受影响**，且这一点被写成了可执行断言（`ledger_test.cc`）：
+每个 Kernel 操作除 kWall 外还会扣至少一个受 ε 约束的分量
+（Ground/Check 扣 kGraphOp 与 kPredicateEval，Certify 扣 kCertificate，
+Assemble 扣 kPredicateEval，Finalize 扣 kCertificate），
+所以搜索预算仍严格递减。测试里连扣 5 次「kWall 报 0 + kGraphOp 报 0」，
+断言 kGraphOp 递减 5.0 而 kWall 分文未扣。
+
+**二、KernelRuntime 用 RAII `WallGuard` 给每个阶段实测墙钟。**
+用 RAII 而不是在每个 return 前手写记账：Ground / Check / Certify / Finalize
+都有多条提前返回路径，手写必然漏掉某一条，而漏掉的后果是
+「某阶段耗时记成 0」→ Gate C 看起来通过、实际归因不全，**那比不测更糟**。
+
+**三、新增 `KernelPhase::kSolverSide` 桶**，记「两次 Kernel 调用之间」的时间。
+账本只在 Solver 调 Kernel API 时扣费，所以这一段此前**完全免费**。
+实测它占总墙钟 **4.5%**（30 案 66.7 ms），未加这个桶时逐案 Gate C 只有
+**6/15 通过**、比例低至 0.773。
+
+配套：`KernelRuntime::Charge` / `ChargeFinalization` 对 Solver 自报的 kWall
+**一律拒绝**。报 0 是把成本挪进不计费桶，报非 0 是与 Kernel 的实测值
+重复计数、污染 Gate C 的守恒比例（实测该失真是每案固定 1.0 ms 的偏移，
+在总墙钟只有几毫秒的小案上足以把比例从 0.999 压到 0.5 以下）。
+`harness_test.cc` 里有一个专门自报 kWall 的 Solver 验证这条被强制。
+
+同时 `DefaultBudget` 的 kWall 额度从 1000（次）改为 30000（毫秒），
+并明确它是**超时保护而非难度旋钮**——给得宽松，否则它会先于其他分量成为约束，
+于是「预算变紧」与「时间不够」混在一起，变体间的分差归因不到策略。
+`RunOnce` 的 `total_wall_ms` 也收窄到只包住 `solver->Run()`：
+§8.2 要求「图加载 / 服务启动 / cold-start 单独报」，
+把 CertificateStore 与 KernelRuntime 的构造算进每案墙钟，
+会让 Gate C 的分母混入与被测 Solver 无关的固定开销，只会稀释比例。
+
+#### 实测结果
+
+30 案、`all` 变体：
+
+| | 值 |
+|---|---|
+| 总墙钟 | 1484.43 ms |
+| 各桶之和 | 1484.27 ms |
+| 聚合被记账比例 | **0.9999** |
+| Gate C 逐案通过 | **15 / 15**（实装前 6 / 15） |
+| 账本 kWall（搜索 1477.844 + 预留 6.423） | 1484.267 ms |
+
+账本记的 kWall 与八个桶之和**逐位相同**，这是归因自洽的硬核对。
+各桶占比：`ground` 94.1%、`solver_side` 4.5%、`certify` 0.9%、
+`finalize` 0.3%、`assemble` 0.2%、`guidance` 0.02%、`check`/`invalidate` 0。
+
+负向验证：注入「不记 kSolverSide」后，`harness_test` 的两条 Gate C 断言变红
+（RED 来自断言，不是编译失败）——证明 Gate C 确实对未记账成本敏感。
+
+#### 一个必须区分的三态：pass / fail / inconclusive
+
+Gate C 的比例判据在**分母接近 0 时是噪声**。实测 G3 的负对照
+（禁用全部提议通道）58 案总墙钟只有 **0.1684 ms**、逐案中位数 2.8 **微秒**，
+算出的比例是 0.5115；而同期真做事的现役是 3891 ms / 0.9998。
+
+若按比例判失败，负对照会被 Gate C 挡掉，于是 **G3 变成空洞通过**
+（所有东西都被同一个闸门淘汰时，负对照当然也被淘汰，
+但那条路径没有检验 fitness 比较规则的任何东西）。
+若把「测不出来」当通过，Gate C 又形同不存在。
+
+因此判据加了一条**绝对量下限**：未记账时间 < 1.0 ms（聚合）时判 `pass`
+但详情写明「无可藏成本」，与「归因良好」区分开；总墙钟为 0 时判
+`inconclusive`，**不淘汰**但不算通过。用绝对量而不是「总墙钟下限」，
+因为它直接对应风险大小——Gate C 要抓的是被挪走的成本，
+而 0.08 ms 的未记账时间无论比例多难看都不构成可优化的收益。
+
+#### 对 G3 的影响
+
+实装后 G3 仍通过，且**判定路径正确**：`tested: true`、
+`blocked_by_gate: false`、原因 `aggregate_not_better`
+（负对照 cov 0.0000 vs 现役 0.6322）。Gate C 对它的判定是
+`pass`（走绝对量下限分支，未记账 0.0676 ms）。
+
 ---
 
 ## 16. 文档状态
@@ -1089,10 +1187,11 @@ vs C++ `CompareFitness`，14 组输入）也在这次改序中起了作用——
 
 代码状态（2026-12-22）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（23 项检查 / 655 条断言，全绿）。
-G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7）、
+契约 pin 为 `scripts/check_kernel_contract.sh`（23 项检查 / **695** 条断言，全绿）。
+G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
-139/143 个候选的主键超过起点）；Gate C 未实现，仍是阻塞项。
+139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），
+不再是阻塞项。剩下的前置是 LLM_author（G2 的另一半）与合成图 loader。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、Ground/Check 的成本归因细化、
