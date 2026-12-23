@@ -35,6 +35,7 @@ Gate C（成本归因守恒）当前**未实现**（见下方 GATE_C_STATUS）�
 """
 
 import argparse
+import collections
 import csv
 import itertools
 import json
@@ -148,31 +149,50 @@ def fnum(row, key):
         return 0.0
 
 
+# 逐案分数。**用具名结构而不是三元组**：三个分量都是 float，
+# 用位置传递时改一次字典序就会静默串位——2026-12-23 把第一键从
+# entity_coverage 换成 path_f1 时，per_case_fitness 仍按 (cov, f1, cost) 返回、
+# compare_key 却按 (f1, cov, cost) 解释，于是逐案比较用错顺序、
+# mean_cov 取到的是 f1，而两处都不报错。具名字段让这类错误变成 AttributeError。
+#
+# 字段声明顺序 = Kernel FitnessKey 的比较顺序（path_f1 → coverage → cost）。
+CaseScore = collections.namedtuple("CaseScore",
+                                   "path_f1 entity_coverage cost")
+
+
 def per_case_fitness(rows):
-    """case_id → (coverage, path_f1, cost)。只取可评分案。"""
+    """case_id → CaseScore。只取可评分案（status == ok）。"""
     out = {}
     for r in rows:
         if r.get("status") != "ok":
             continue
-        out[r["case_id"]] = (fnum(r, "entity_coverage"), fnum(r, "path_f1"),
-                             fnum(r, "fitness_cost"))
+        out[r["case_id"]] = CaseScore(
+            path_f1=fnum(r, "path_f1"),
+            entity_coverage=fnum(r, "entity_coverage"),
+            cost=fnum(r, "fitness_cost"))
     return out
 
 
 def compare_key(a, b):
-    """字典序：coverage 降 → path_f1 降 → cost 升。
+    """字典序比较。入参是**聚合键**形态：(path_f1, coverage, cost)。
 
-    与 C++ 的 CompareFitness 同序（kernel/include/rsi/kernel/k1.h）。
+    顺序 path_f1 降 → coverage 降 → cost 升，与 C++ 的 CompareFitness 同序
+    （kernel/include/rsi/kernel/harness_api.h 的 FitnessKey）。
     两份实现是刻意的：选择循环在 Python 侧（LLM 调用在那边），
     而 fitness 的定义在 Kernel 侧。跨语言重复同一比较逻辑有漂移风险，
-    因此 run_select_test 里有一条断言拿 C++ 的输出核对它。
+    因此 test_run_select.py 编译一个 C++ 探针逐对核对。
+
+    ⚠ 2026-12-23 改过序（原来是 coverage 在前）。改序时这里与
+    aggregate_key 的装配顺序必须一起改，否则「Python 认为候选更好、
+    Kernel 认为更差」，archive 谱系与 Kernel 的 fitness 定义脱节，
+    而且没有任何一处会报错——跨语言核对就是为此存在的。
     """
-    if a[0] != b[0]:
-        return -1 if a[0] > b[0] else 1
-    if a[1] != b[1]:
-        return -1 if a[1] > b[1] else 1
-    if a[2] != b[2]:
-        return -1 if a[2] < b[2] else 1
+    if a.path_f1 != b.path_f1:
+        return -1 if a.path_f1 > b.path_f1 else 1
+    if a.entity_coverage != b.entity_coverage:
+        return -1 if a.entity_coverage > b.entity_coverage else 1
+    if a.cost != b.cost:
+        return -1 if a.cost < b.cost else 1
     return 0
 
 
@@ -189,7 +209,7 @@ def paired_verdict(cand, inc):
             losses += 1
         else:
             ties += 1
-        dcov.append(cand[cid][0] - inc[cid][0])
+        dcov.append(cand[cid].entity_coverage - inc[cid].entity_coverage)
     mean_dcov = sum(dcov) / len(dcov) if dcov else 0.0
     return wins, losses, ties, mean_dcov, len(common)
 
@@ -215,9 +235,12 @@ def aggregate_key(fit):
     if not fit:
         return None
     n = len(fit)
-    return (sum(v[0] for v in fit.values()) / n,
-            sum(v[1] for v in fit.values()) / n,
-            sum(v[2] for v in fit.values()) / n)
+    # 按名取值。返回的也是 CaseScore，与逐案分数同一个类型、同一个字段序，
+    # 于是 aggregate_key 的结果可以直接喂给 compare_key，不需要任何换序约定。
+    return CaseScore(
+        path_f1=sum(v.path_f1 for v in fit.values()) / n,
+        entity_coverage=sum(v.entity_coverage for v in fit.values()) / n,
+        cost=sum(v.cost for v in fit.values()) / n)
 
 
 def decide(cand_fit, inc_fit):
@@ -242,12 +265,34 @@ def decide(cand_fit, inc_fit):
     return True, "fitness_better", w, l, t, ncommon, dcov
 
 
+def record_metrics(fit, cand_agg, w, l, t, ncommon, dcov, agg_better):
+    """装配写进 archive 的 metrics 字典。
+
+    抽成函数是为了可测：这段曾经写成 `"mean_f1": cand_agg[1]`，
+    而 CaseScore 是 namedtuple、字段序在 2026-12-23 改过
+    （path_f1 提到第一位），于是 [1] 取到的是 entity_coverage。
+    实测 40/40 个候选的 mean_f1 全错，但**接受判定不受影响**
+    （decide → aggregate_key → compare_key 那条链全程具名），
+    所以错误只体现在报告数字上，没有任何一处会报错。
+    具名取值 + 单测核对，才是把这类静默串位堵住的办法。
+    """
+    return {
+        "mean_cov": mean_cov(fit),
+        "mean_f1": (cand_agg.path_f1 if cand_agg is not None else 0.0),
+        "mean_cost": mean_cost(fit),
+        "scorable": len(fit),
+        "wins": w, "losses": l, "ties": t,
+        "paired_n": ncommon, "mean_delta_cov": dcov,
+        "aggregate_better": agg_better,
+    }
+
+
 def mean_cov(fit):
-    return (sum(v[0] for v in fit.values()) / len(fit)) if fit else 0.0
+    return (sum(v.entity_coverage for v in fit.values()) / len(fit)) if fit else 0.0
 
 
 def mean_cost(fit):
-    return (sum(v[2] for v in fit.values()) / len(fit)) if fit else 0.0
+    return (sum(v.cost for v in fit.values()) / len(fit)) if fit else 0.0
 
 
 # --- 闸门 -----------------------------------------------------------------
@@ -372,8 +417,14 @@ def main():
     start_agg = aggregate_key(inc_fit)
     start_metrics = ({
         "name": args.incumbent,
-        "mean_cov": start_agg[0], "mean_f1": start_agg[1],
-        "mean_cost": start_agg[2], "scorable": len(inc_fit),
+        # 具名取值。CaseScore 是 namedtuple，位置下标照样能编译能跑，
+        # 而字段序在 2026-12-23 改过（path_f1 提到第一位），
+        # 用 [0]/[1]/[2] 就会把 coverage 记成 f1——实测 40/40 个候选全错，
+        # 且接受判定不受影响（decide 那条链全程具名），
+        # 于是错误只体现在报告数字上，没有任何一处会报错。
+        "mean_cov": start_agg.entity_coverage,
+        "mean_f1": start_agg.path_f1,
+        "mean_cost": start_agg.cost, "scorable": len(inc_fit),
     } if start_agg is not None else None)
     print(f"  val(n={args.val_n}) mean cov = {inc_mean:.4f}，"
           f"可评分 {len(inc_fit)} 案", file=sys.stderr)
@@ -441,13 +492,8 @@ def main():
         better, reason, w, l, t, ncommon, dcov = decide(fit, inc_fit)
         cand_agg = aggregate_key(fit)
         agg_better = reason != "aggregate_not_better"
-        rec["metrics"] = {
-            "mean_cov": mean_cov(fit), "mean_f1": (cand_agg[1] if cand_agg else 0.0),
-            "mean_cost": mean_cost(fit),
-            "scorable": len(fit), "wins": w, "losses": l, "ties": t,
-            "paired_n": ncommon, "mean_delta_cov": dcov,
-            "aggregate_better": agg_better,
-        }
+        rec["metrics"] = record_metrics(fit, cand_agg, w, l, t, ncommon,
+                                        dcov, agg_better)
         rec["verdict"] = "accept" if better else "reject"
         rec["reason"] = reason
         archive.append(rec)

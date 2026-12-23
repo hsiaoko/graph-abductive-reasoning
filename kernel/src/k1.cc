@@ -191,10 +191,16 @@ int CompareFitness(const FitnessKey& a, const FitnessKey& b) noexcept {
   // 用精确相等而不是 epsilon：字典序要求严格全序，
   // 而带 epsilon 的比较不满足传递性（a≈b、b≈c 推不出 a≈c），
   // 会让排序结果依赖比较顺序。
+  //
+  // 顺序 path_f1 → entity_coverage → cost。理由与实测见 harness_api.h 的
+  // FitnessKey 注释：entity_coverage 是只测 recall 的成员判定，对链数严格
+  // 单调递增，放在第一键会让「全都吐出来」构造性地成为最优解
+  // （G2 穷举 143 个格点，coverage 严格超过 naive 起点的候选数 = 0），
+  // 而 path_f1 是内点最优的平衡指标。
+  if (a.path_f1 != b.path_f1) return a.path_f1 > b.path_f1 ? -1 : 1;
   if (a.entity_coverage != b.entity_coverage) {
     return a.entity_coverage > b.entity_coverage ? -1 : 1;
   }
-  if (a.path_f1 != b.path_f1) return a.path_f1 > b.path_f1 ? -1 : 1;
   if (a.cost != b.cost) return a.cost < b.cost ? -1 : 1;
   return 0;
 }

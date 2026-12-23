@@ -372,8 +372,11 @@ int main() {
     const auto fit = harness.ComposeFitness(r, objective);
     Expect(fit.has_value(), "可评分的案 ComposeFitness 给出键");
     if (fit.has_value()) {
-      ExpectClose(fit->entity_coverage, 1.0, "fitness 第一键 = coverage");
-      ExpectClose(fit->path_f1, 1.0, "fitness 第二键 = path_f1");
+      // 2026-12-23 起字典序是 path_f1 → entity_coverage → cost
+      // （理由与实测见 harness_api.h 的 FitnessKey 注释）。
+      // 本案两个分量都是 1.0，所以两条断言与顺序无关，但文字必须对。
+      ExpectClose(fit->path_f1, 1.0, "fitness 第一键 = path_f1");
+      ExpectClose(fit->entity_coverage, 1.0, "fitness 第二键 = entity_coverage");
       Expect(fit->cost > 0.0, "fitness 第三键 cost 非零");
     }
   }

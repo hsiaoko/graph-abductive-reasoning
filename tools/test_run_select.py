@@ -60,8 +60,12 @@ int main() {
   double a[3], b[3];
   while (std::scanf("%lf %lf %lf %lf %lf %lf", &a[0], &a[1], &a[2],
                     &b[0], &b[1], &b[2]) == 6) {
-    rsi::kernel::FitnessKey x{a[0], a[1], a[2]};
-    rsi::kernel::FitnessKey y{b[0], b[1], b[2]};
+    // 具名赋值而不是 FitnessKey{a,b,c}：字段声明顺序在 2026-12-23 改过
+    // （path_f1 提到第一位），位置初始化会静默换义。
+    rsi::kernel::FitnessKey x;
+    x.path_f1 = a[0]; x.entity_coverage = a[1]; x.cost = a[2];
+    rsi::kernel::FitnessKey y;
+    y.path_f1 = b[0]; y.entity_coverage = b[1]; y.cost = b[2];
     const int c = rsi::kernel::CompareFitness(x, y);
     std::printf("%d\n", (c < 0) ? -1 : (c > 0 ? 1 : 0));
   }
@@ -72,20 +76,24 @@ int main() {
 # 覆盖三个键各自的优先级、以及「高位相等时低位才起作用」。
 # 包含浮点相等与不等的边界，因为 CompareFitness 用精确相等而非 epsilon
 # （epsilon 会破坏传递性，见 k1.h）。
+# 六元组顺序 = (f1_a, cov_a, cost_a, f1_b, cov_b, cost_b)，
+# 与 CaseScore 及 C++ FitnessKey 的字段序一致。
 PAIRS = [
-    # (cov_a, f1_a, cost_a, cov_b, f1_b, cost_b)
-    (1.0, 0.0, 999.0, 0.0, 1.0, 0.0),      # 高位压倒一切：cov 1 胜，无视 cost
+    (1.0, 0.0, 999.0, 0.0, 1.0, 0.0),      # f1 高位压倒一切，无视 cov 与 cost
     (0.0, 1.0, 0.0, 1.0, 0.0, 999.0),      # 反向
-    (0.5, 0.8, 100.0, 0.5, 0.2, 1.0),      # cov 相等 → 比 f1
+    (0.5, 0.8, 100.0, 0.5, 0.2, 1.0),      # f1 相等 → 比 coverage
     (0.5, 0.2, 1.0, 0.5, 0.8, 100.0),
-    (0.5, 0.5, 10.0, 0.5, 0.5, 20.0),      # cov 与 f1 都相等 → 比 cost（升序）
+    (0.5, 0.5, 10.0, 0.5, 0.5, 20.0),      # 前两键相等 → 比 cost（升序）
     (0.5, 0.5, 20.0, 0.5, 0.5, 10.0),
     (0.5, 0.5, 10.0, 0.5, 0.5, 10.0),      # 全等 → 平局
     (0.0, 0.0, 1.0, 0.0, 0.0, 274.0),      # G3 里真实出现的那一类
     (0.0, 0.0, 274.0, 0.0, 0.0, 1.0),
-    (0.3786, 0.1380, 38.2, 0.3786, 0.1380, 38.2),   # 真实基线数字，全等
+    (0.1380, 0.3786, 38.2, 0.1380, 0.3786, 38.2),   # 真实基线数字，全等
     (1.0 / 3.0, 2.0 / 3.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1e-9),  # 极小 cost 差
     (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    # 2026-12-23 改序的真实数据点：dedup 策略 f1 高、coverage 低
+    (0.3879, 0.5230, 189.0, 0.1922, 0.6322, 258.0),
+    (0.1922, 0.6322, 258.0, 0.3879, 0.5230, 189.0),
 ]
 
 
@@ -137,19 +145,29 @@ def main():
                f"非法名 {bad!r} 返回 None 而不是猜一个")
 
     # --- 2. compare_key 的字典序 -----------------------------------------
+    # 顺序是 path_f1 → entity_coverage → cost（2026-12-23 起）。
+    # 用具名构造，不用位置元组：三个分量都是 float，位置传递时改一次
+    # 字典序就会静默串位，而两处都不会报错。
     ck = rs.compare_key
-    expect(ck((1.0, 0.0, 999.0), (0.0, 1.0, 0.0)) < 0,
-           "coverage 高位压倒 f1 与 cost")
-    expect(ck((0.5, 0.8, 100.0), (0.5, 0.2, 1.0)) < 0,
-           "coverage 相等时 f1 高者胜（即使 cost 大得多）")
-    expect(ck((0.5, 0.5, 10.0), (0.5, 0.5, 20.0)) < 0,
+    K = rs.CaseScore
+    expect(K._fields == ("path_f1", "entity_coverage", "cost"),
+           f"CaseScore 的字段序与 Kernel FitnessKey 一致（实得 {K._fields}）")
+    expect(ck(K(1.0, 0.0, 999.0), K(0.0, 1.0, 0.0)) < 0,
+           "path_f1 高位压倒 coverage 与 cost")
+    expect(ck(K(0.5, 0.8, 100.0), K(0.5, 0.2, 1.0)) < 0,
+           "path_f1 相等时 coverage 高者胜（即使 cost 大得多）")
+    expect(ck(K(0.5, 0.5, 10.0), K(0.5, 0.5, 20.0)) < 0,
            "前两键相等时 cost 低者胜")
-    expect(ck((0.5, 0.5, 10.0), (0.5, 0.5, 10.0)) == 0, "全等判平局")
-    expect(ck((0.0, 0.0, 1.0), (0.0, 0.0, 274.0)) < 0,
+    expect(ck(K(0.5, 0.5, 10.0), K(0.5, 0.5, 10.0)) == 0, "全等判平局")
+    expect(ck(K(0.0, 0.0, 1.0), K(0.0, 0.0, 274.0)) < 0,
            "双方零产出时便宜者胜（G3 里负对照赢 9 案的那条路径）")
+    # 改序要修的那一类：naive 全吐 coverage 高但 f1 低，改序前恒胜
+    expect(ck(K(0.3879, 0.5230, 189.0), K(0.1922, 0.6322, 258.0)) < 0,
+           "f1 高的候选胜过 coverage 高的「全吐」候选（改序前这条会红）")
 
     # --- 3. 接受规则：平局不算改进 ---------------------------------------
-    same = {"c1": (0.5, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    K0 = rs.CaseScore
+    same = {"c1": K0(0.5, 0.5, 10.0), "c2": K0(0.0, 0.0, 1.0)}
     w, l, t, dcov, n = rs.paired_verdict(same, dict(same))
     expect((w, l, t) == (0, 0, 2), "逐案全等 → W/L/T = 0/0/2")
     # 注意不要写成 `w > l is False`：Python 会解析成 (w > l) and (l is False)，
@@ -159,19 +177,19 @@ def main():
            "全等的候选**不**满足 wins > losses（不会被当成改进）")
     expect(dcov == 0.0 and n == 2, "配对均值差为 0，共同案数为 2")
 
-    better = {"c1": (0.9, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    better = {"c1": K0(0.9, 0.5, 10.0), "c2": K0(0.0, 0.0, 1.0)}
     w, l, t, _, _ = rs.paired_verdict(better, same)
     expect((w, l, t) == (1, 0, 1) and w > l,
            "一案更优一案持平 → 判为改进")
-    worse = {"c1": (0.1, 0.5, 10.0), "c2": (0.0, 0.0, 1.0)}
+    worse = {"c1": K0(0.1, 0.5, 10.0), "c2": K0(0.0, 0.0, 1.0)}
     w, l, t, _, _ = rs.paired_verdict(worse, same)
     expect((w, l, t) == (0, 1, 1) and not (w > l),
            "一案更差一案持平 → 判为不改进")
 
     # 只在共同案例上配对。案例集不同就不该比——
     # 拿 A 案的分数与 B 案的分数比会产出无法归因的假改进。
-    w, l, t, _, n = rs.paired_verdict({"c1": (1.0, 1.0, 1.0)},
-                                      {"c9": (0.0, 0.0, 9.0)})
+    w, l, t, _, n = rs.paired_verdict({"c1": K0(1.0, 1.0, 1.0)},
+                                      {"c9": K0(0.0, 0.0, 9.0)})
     expect((w, l, t, n) == (0, 0, 0, 0),
            "无共同案例时配对数为 0，不产出任何胜负")
     expect(not (w > l), "无共同案例 → 不判为改进")
@@ -182,10 +200,11 @@ def main():
     # 现役 0.6322（聚合掉 0.17），但逐案配对 W/L/T = 9/6/43 ——
     # 43 案双方都零产出而候选更便宜，靠字典序第三键赢下 9 案。
     # 只用配对判据就会接受它，于是选择循环在聚合指标上下坡。
-    inc = {f"c{i}": (0.9, 0.5, 200.0) for i in range(6)}
-    inc.update({f"z{i}": (0.0, 0.0, 274.0) for i in range(43)})
-    cand = {f"c{i}": (0.0, 0.0, 1.0) for i in range(6)}      # 这 6 案大幅变差
-    cand.update({f"z{i}": (0.0, 0.0, 1.0) for i in range(43)})  # 这 43 案只赢 cost
+    K = rs.CaseScore
+    inc = {f"c{i}": K(0.5, 0.9, 200.0) for i in range(6)}
+    inc.update({f"z{i}": K(0.0, 0.0, 274.0) for i in range(43)})
+    cand = {f"c{i}": K(0.0, 0.0, 1.0) for i in range(6)}     # 这 6 案大幅变差
+    cand.update({f"z{i}": K(0.0, 0.0, 1.0) for i in range(43)})  # 这 43 案只赢 cost
     better, reason, w, l, t, ncommon, _ = rs.decide(cand, inc)
     expect(w > l, f"构造出的候选逐案配对确实胜多于负（W/L/T={w}/{l}/{t}）")
     expect(not better, "**但聚合更差时必须拒绝**（只用配对判据会接受它）")
@@ -193,17 +212,19 @@ def main():
            f"拒绝原因是 aggregate_not_better 而不是别的（实得 {reason}）")
 
     # 反向：聚合更优且配对不反对 → 接受
-    good = {k: (v[0] + 0.05, v[1], v[2]) for k, v in inc.items()}
+    good = {k: K(v.path_f1 + 0.05, v.entity_coverage, v.cost)
+            for k, v in inc.items()}
     better, reason, w, l, t, _, _ = rs.decide(good, inc)
     expect(better and reason == "fitness_better",
-           "聚合更优且逐案全胜 → 接受")
+           "第一键 path_f1 更优且逐案全胜 → 接受")
 
     # 聚合更优但配对多数反对（离群案抬起均值）→ 拒绝，且原因要能区分
     outlier = dict(inc)
     keys = sorted(inc)
-    outlier[keys[0]] = (9.0, 9.0, 0.0)          # 一个离谱的离群案
+    outlier[keys[0]] = K(9.0, 9.0, 0.0)          # 一个离谱的离群案
     for k in keys[1:20]:
-        outlier[k] = (inc[k][0] - 0.01, inc[k][1], inc[k][2])  # 其余略差
+        outlier[k] = K(inc[k].path_f1 - 0.01, inc[k].entity_coverage,
+                       inc[k].cost)               # 其余略差
     better, reason, w, l, t, _, _ = rs.decide(outlier, inc)
     expect(reason in ("aggregate_not_better", "paired_test_against"),
            f"离群案抬起均值的情形被拒（原因 {reason}）")
@@ -213,6 +234,28 @@ def main():
     better, reason, _, _, _, ncommon, _ = rs.decide({}, inc)
     expect(not better and ncommon == 0,
            "候选无可评分案 → 拒绝（不能把「跑不出东西」当成改进）")
+
+    # --- 3c. archive 记录的 metrics 必须与逐案分数一致 --------------------
+    #
+    # 回归用例：曾把 "mean_f1" 写成 cand_agg[1]，而 CaseScore 的字段序改过，
+    # [1] 取到的是 entity_coverage。40/40 个候选的记录值全错，
+    # 但接受判定不受影响（那条链全程具名），所以没有任何一处报错。
+    fit2 = {"a": K0(0.30, 0.70, 100.0), "b": K0(0.50, 0.90, 200.0)}
+    agg2 = rs.aggregate_key(fit2)
+    expect(abs(agg2.path_f1 - 0.40) < 1e-12 and
+           abs(agg2.entity_coverage - 0.80) < 1e-12 and
+           abs(agg2.cost - 150.0) < 1e-12,
+           "aggregate_key 的具名字段是各自分量的均值（f1=0.40, cov=0.80, cost=150）")
+    m = rs.record_metrics(fit2, agg2, 1, 0, 1, 2, 0.1, True)
+    expect(abs(m["mean_f1"] - 0.40) < 1e-12,
+           f"archive 的 mean_f1 是 f1 的均值 0.40（实得 {m['mean_f1']:.4f}）")
+    expect(abs(m["mean_cov"] - 0.80) < 1e-12,
+           f"archive 的 mean_cov 是 coverage 的均值 0.80（实得 {m['mean_cov']:.4f}）")
+    expect(m["mean_f1"] != m["mean_cov"],
+           "两个字段不相同（相同就说明串位了，本例 f1=0.40 / cov=0.80）")
+    expect(abs(m["mean_cost"] - 150.0) < 1e-12, "mean_cost 正确")
+    expect(m["scorable"] == 2 and m["wins"] == 1 and m["paired_n"] == 2,
+           "计数类字段原样透传")
 
     # --- 4. Gate C 状态必须显式为未实现 ----------------------------------
     expect(rs.GATE_C_STATUS == "not_implemented",
@@ -237,7 +280,8 @@ def main():
                f"C++ 探针对 {len(PAIRS)} 组输入都给了结果（实得 {len(cpp)}）")
         mismatches = []
         for pair, c_sign in zip(PAIRS, cpp):
-            py = ck((pair[0], pair[1], pair[2]), (pair[3], pair[4], pair[5]))
+            py = ck(rs.CaseScore(pair[0], pair[1], pair[2]),
+                    rs.CaseScore(pair[3], pair[4], pair[5]))
             py_sign = -1 if py < 0 else (1 if py > 0 else 0)
             if py_sign != c_sign:
                 mismatches.append((pair, py_sign, c_sign))

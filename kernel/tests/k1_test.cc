@@ -382,30 +382,55 @@ int main() {
   }
 
   // --- CompareFitness 的严格字典序 --------------------------------------
+  //
+  // 一律用**具名字段**初始化，不用位置初始化 FitnessKey{a, b, c}。
+  // 位置初始化在字段改序时会静默换义：2026-12-23 把第一键从
+  // entity_coverage 换成 path_f1 时同时调换了字段声明顺序，
+  // 若这里写的是 {0.80, 0.10, 100.0}，改序后它表达的就是另一个键，
+  // 而断言可能照样通过——那正是改序最该被测出来的地方。
   {
-    const k::FitnessKey a{0.80, 0.10, 100.0};
-    const k::FitnessKey b{0.75, 0.99, 1.0};
+    auto Key = [](double f1, double cov, double cost) {
+      k::FitnessKey k;
+      k.path_f1 = f1;
+      k.entity_coverage = cov;
+      k.cost = cost;
+      return k;
+    };
+
+    // 第一键：path_f1
+    const k::FitnessKey a = Key(/*f1=*/0.99, /*cov=*/0.10, /*cost=*/100.0);
+    const k::FitnessKey b = Key(/*f1=*/0.10, /*cov=*/0.99, /*cost=*/1.0);
     Expect(k::CompareFitness(a, b) < 0,
-           "coverage 高者胜，即使 path_f1 与 cost 都更差");
+           "path_f1 高者胜，即使 entity_coverage 与 cost 都更差");
     Expect(k::CompareFitness(b, a) > 0, "反向比较一致");
 
-    const k::FitnessKey c{0.80, 0.50, 100.0};
-    const k::FitnessKey d{0.80, 0.40, 1.0};
+    // 这条正是 2026-12-23 改序要修的情形：naive「全吐」策略 coverage 最高
+    // （实测 0.6322）但 f1 最低（0.1922），改序前它恒胜，
+    // 于是 143 个格点里 0 个能超过起点，主键没有梯度。
+    const k::FitnessKey greedy = Key(/*f1=*/0.1922, /*cov=*/0.6322, 258.0);
+    const k::FitnessKey dedup = Key(/*f1=*/0.3879, /*cov=*/0.5230, 189.0);
+    Expect(k::CompareFitness(dedup, greedy) < 0,
+           "「广泛探索 + 每个目标留一条解释」胜过「全都吐出来」"
+           "（改序前这条会红：coverage 0.5230 < 0.6322）");
+
+    // 第二键：entity_coverage
+    const k::FitnessKey c = Key(0.50, 0.80, 100.0);
+    const k::FitnessKey d = Key(0.50, 0.40, 1.0);
     Expect(k::CompareFitness(c, d) < 0,
-           "coverage 相同时 path_f1 高者胜，即使 cost 更差");
+           "path_f1 相同时 entity_coverage 高者胜，即使 cost 更差");
 
-    const k::FitnessKey e{0.80, 0.50, 10.0};
-    const k::FitnessKey f{0.80, 0.50, 20.0};
+    // 第三键：cost
+    const k::FitnessKey e = Key(0.50, 0.80, 10.0);
+    const k::FitnessKey f = Key(0.50, 0.80, 20.0);
     Expect(k::CompareFitness(e, f) < 0, "前两位相同时 cost 低者胜");
-
     Expect(k::CompareFitness(e, e) == 0, "完全相同的键等价");
 
-    // 权重合成会翻盘的情形：0.9*a + 0.1*b 下 b 的 path_f1 优势能盖过
-    // a 的 coverage 优势。字典序不会。
-    const k::FitnessKey g{0.51, 1.00, 0.0};
-    const k::FitnessKey h{0.50, 0.00, 0.0};
+    // 权重合成会翻盘的情形：0.9*a + 0.1*b 下 b 的 coverage 优势能盖过
+    // a 的 path_f1 优势。字典序不会。
+    const k::FitnessKey g = Key(1.00, 0.50, 0.0);
+    const k::FitnessKey h = Key(0.00, 0.51, 0.0);
     Expect(k::CompareFitness(g, h) < 0,
-           "coverage 差 0.01 也不能被 path_f1 的任意优势翻盘");
+           "path_f1 的优势不能被 entity_coverage 的任意优势翻盘");
   }
 
   // --- MakeFitnessKey ----------------------------------------------------
@@ -416,7 +441,8 @@ int main() {
     const k::FitnessKey key = k::MakeFitnessKey(c, 42.0);
     Expect(key.entity_coverage == 0.75 && key.path_f1 == 0.25 &&
                key.cost == 42.0,
-           "MakeFitnessKey 按固定顺序装配三个分量");
+           "MakeFitnessKey 把三个分量装到**对应名字**的字段上"
+           "（字段声明顺序改了也不会串位）");
   }
 
   std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败",

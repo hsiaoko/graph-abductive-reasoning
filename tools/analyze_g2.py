@@ -40,12 +40,20 @@ import os
 import sys
 
 
+# 当前主键。2026-12-23 从 mean_cov 换成 mean_f1（Kernel 版本升级，
+# 理由与实测见 harness_api.h 的 FitnessKey 注释与 architecture.md §15.9）。
+# 退化检查必须查**当前主键**，否则改了序还在查旧指标，
+# 报告会说「有梯度」而实际选择用的是另一个键。
+PRIMARY = "mean_f1"
+PRIMARY_LABEL = "path_f1"
+
+
 def agg_key(m):
     """从 archive 记录里的 metrics 取聚合 fitness 键。
 
-    与 Kernel 的 FitnessKey 同序：coverage 降 → path_f1 降 → cost 升。
+    与 Kernel 的 FitnessKey 同序：**path_f1 降 → entity_coverage 降 → cost 升**。
     """
-    return (m.get("mean_cov", 0.0), m.get("mean_f1", 0.0),
+    return (m.get("mean_f1", 0.0), m.get("mean_cov", 0.0),
             m.get("mean_cost", 0.0))
 
 
@@ -110,7 +118,11 @@ def main():
         if not rows:
             return None
         f = lambda k: sum(float(r.get(k) or 0.0) for r in rows) / len(rows)
-        return (f("entity_coverage"), f("path_f1"), f("fitness_cost"))
+        # 分量序必须与 agg_key 一致：(path_f1, entity_coverage, cost)。
+        # 这里曾按 (cov, f1, cost) 返回，于是「空间内主键最大值」报的是
+        # coverage 的值（0.6322）而不是 f1 的（0.3879），
+        # 退化检查因此得出完全相反的结论。
+        return (f("path_f1"), f("entity_coverage"), f("fitness_cost"))
 
     start_key = None
     for path in (args.random, args.exhaustive):
@@ -167,13 +179,18 @@ def main():
     e(f"- 提议 {len(rnd['archive'])} 个候选，接受 **{rnd['accepted']}** 个")
     e(f"- val 每次评 {rnd['val_n']} 案")
     if start_key and final_key:
-        e(f"- 起始聚合键 (cov, f1, cost) = "
+        e(f"- 起始聚合键 (**f1**, cov, cost) = "
           f"({start_key[0]:.4f}, {start_key[1]:.4f}, {start_key[2]:.0f})")
         e(f"- 最终聚合键 = ({final_key[0]:.4f}, {final_key[1]:.4f}, "
           f"{final_key[2]:.0f})")
+        # 增益按**当前主键**算，不是写死 coverage：主键换了还报 coverage 增益，
+        # 会把「f1 大涨、cov 小跌」说成「退步」。
         d = final_key[0] - start_key[0]
-        e(f"- **随机搜索的 coverage 增益 = {d:+.4f}**"
-          f"（{100 * d / start_key[0]:+.1f}%）" if start_key[0] else "")
+        dc = final_key[1] - start_key[1]
+        e(f"- **随机搜索的主键（path_f1）增益 = {d:+.4f}**"
+          + (f"（{100 * d / start_key[0]:+.1f}%）" if start_key[0] else "")
+          + f"；同时 entity_coverage 变化 = {dc:+.4f}"
+          + (f"（{100 * dc / start_key[1]:+.1f}%）" if start_key[1] else ""))
     else:
         e("- ⚠ 起始或最终聚合键缺失，增益算不出来（见 stderr）")
     e("")
@@ -243,28 +260,40 @@ def main():
     if exh is not None and start_key is not None:
         ex = scored(exh["archive"])
         if ex:
-            max_cov = max(r["metrics"]["mean_cov"] for r in ex)
+            # start_key 的分量序与 agg_key 一致：(f1, cov, cost)
+            start_primary = start_key[0]
+            max_primary = max(r["metrics"][PRIMARY] for r in ex)
             n_above = sum(1 for r in ex
-                          if r["metrics"]["mean_cov"] > start_key[0] + 1e-9)
+                          if r["metrics"][PRIMARY] > start_primary + 1e-9)
             best_f1 = max(ex, key=lambda r: r["metrics"]["mean_f1"])
             e("")
             e("## fitness 主键的退化检查")
             e("")
+            e(f"当前主键 = **{PRIMARY_LABEL}**（2026-12-23 起；此前是 "
+              "entity_coverage，因其对链数单调递增、起点即天花板而被换掉，"
+              "见 architecture.md §15.9）。")
+            e("")
             e("「随机搜索拿不到增益」有两种成因，处置相反，必须分开：")
             e("(i) 搜索方法不行 → 换更强的搜索（这才是 G2 要判的）；")
             e("(ii) fitness 主键在这个空间里**没有梯度** → 换指标，与搜索方法无关。")
+            e("判据是空间内主键最大值是否等于起点值。")
             e("")
-            e(f"- 空间内 `entity_coverage` 最大值 = **{max_cov:.4f}**，"
-              f"起点 = {start_key[0]:.4f}")
-            e(f"- coverage **严格超过起点的候选数 = {n_above} / {len(ex)}**")
+            e(f"- 空间内 `{PRIMARY_LABEL}` 最大值 = **{max_primary:.4f}**，"
+              f"起点 = {start_primary:.4f}")
+            e(f"- 主键**严格超过起点的候选数 = {n_above} / {len(ex)}**")
             e("")
             if n_above == 0:
-                e("**起点已在主键的天花板上**，因此这是成因 (ii) 而不是 (i)：")
-                e("任何搜索——随机、穷举、还是 LLM——在这个空间里都拿不到")
-                e("coverage 增益，因为 naive 的「不截断、全模板」策略本身就是")
-                e("coverage 的最大化解。`entity_coverage` 是派生顶点集的")
-                e("**成员判定**，即一个只测 recall 的指标，而只测 recall 的指标")
-                e("永远由「全都吐出来」最大化。")
+                e(f"**起点已在主键的天花板上**，因此这是成因 (ii) 而不是 (i)：")
+                e(f"任何搜索——随机、穷举、还是 LLM——都拿不到 {PRIMARY_LABEL} 增益。")
+                e("")
+                e("若主键是 `entity_coverage`，这是**必然**的：它是派生顶点集的")
+                e("**成员判定**，即只测 recall 的指标，永远由「全都吐出来」最大化，")
+                e("于是 naive 的「不截断 beam + 用全部模板」构造性地就是最大化解。")
+                e("实测（改序前，同一批 143 个格点）：coverage 严格超过起点的")
+                e("候选数 = 0，corr(链数, entity_coverage) = +0.758 且逐箱单调递增。")
+                e("")
+                e("若主键已是 `path_f1` 而这里仍为 0，那说明起点恰好就是 f1 最优，")
+                e("应换起点或扩大空间，而不是再改指标。")
                 e("")
                 bf = best_f1["metrics"]
                 e(f"对照：空间内 `path_f1` 最高的候选是 `{best_f1['name']}`，")
@@ -278,8 +307,13 @@ def main():
                 e("`path_f1` 在当前顺序下几乎是惰性的：它只在第一键精确打平时")
                 e("才起作用，而两个候选的 coverage 精确相等很少发生。")
             else:
-                e(f"有 {n_above} 个候选的 coverage 超过起点，主键存在梯度，"
-                  "「拿不到增益」应从搜索方法（成因 (i)）去找原因。")
+                e(f"有 **{n_above} / {len(ex)}** 个候选的主键超过起点，"
+                  f"最大可达 {max_primary:.4f}（起点 {start_primary:.4f}，"
+                  f"{100 * (max_primary / max(start_primary, 1e-9) - 1):+.0f}%）"
+                  "→ **主键存在真实梯度**。")
+                e("")
+                e("此时「随机搜索拿不到增益」才应从搜索方法（成因 (i)）去找原因；")
+                e("而若随机搜索确实拿到了大部分可用增益，G2 的判据才开始有意义。")
         e("")
         # 相关性：主键奖励链数、次键惩罚链数
         try:

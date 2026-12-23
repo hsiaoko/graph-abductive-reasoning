@@ -120,6 +120,7 @@ def summarize(rows):
         # 病因 (c)：分布退化程度
         "cov_zero_frac": sum(1 for c in cov if c == 0.0) / len(cov),
         "cov_one_frac": sum(1 for c in cov if c >= 0.999999) / len(cov),
+        "f1_zero_frac": sum(1 for x in f1 if x == 0.0) / len(f1),
     }
 
 
@@ -170,6 +171,13 @@ def main():
     ap.add_argument("--truncate-answer", type=int, default=256)
     ap.add_argument("--threshold", type=float, default=3.0,
                     help="§14.1 的 V_b/V_w 门槛")
+    ap.add_argument("--metric", default="path_f1",
+                    choices=["path_f1", "entity_coverage"],
+                    help="G1 测哪个指标。§14.1 原文写的是 entity_coverage，"
+                         "但 2026-12-23 起 fitness 的主键是 path_f1"
+                         "（entity_coverage 对链数单调、起点即天花板，见 §15.9）。"
+                         "G1 要回答的是「选择流程用的那个指标能不能分辨变体」，"
+                         "所以默认跟主键走；两个都报最稳")
     ap.add_argument("--reuse", action="store_true",
                     help="从 out-dir 里已存的逐 run TSV 重算报告，不重跑 driver。"
                          "改了统计口径或报告格式时用这个，避免重跑十几分钟")
@@ -183,6 +191,7 @@ def main():
         print(f"找不到 driver 二进制：{args.binary}", file=sys.stderr)
         return 2
 
+    metric_key = "mean_f1" if args.metric == "path_f1" else "mean_cov"
     results = {}   # (n, variant, seed) -> summary
     for n in sizes:
         for seed in range(args.seeds):
@@ -223,6 +232,9 @@ def main():
          f"certificate={args.limit_certificate} "
          f"predicate_eval={args.limit_predicate_eval}")
     emit(f"- 判据: V_b/V_w ≥ {args.threshold}（architecture.md §14.1）")
+    emit(f"- **测的指标: `{args.metric}`**（§14.1 原文写 entity_coverage，"
+         f"但 2026-12-23 起 fitness 主键是 path_f1，见 §15.9；"
+         f"G1 要回答的是「选择流程用的那个指标能否分辨变体」，故跟主键走）")
     emit("")
     emit("## V_w 的口径与其局限")
     emit("")
@@ -238,7 +250,7 @@ def main():
     for n in sizes:
         table = {}
         for v in variants:
-            vals = [results[(n, v, s)]["mean_cov"]
+            vals = [results[(n, v, s)][metric_key]
                     for s in range(args.seeds)
                     if results.get((n, v, s)) is not None]
             if vals:
@@ -276,7 +288,7 @@ def main():
             emit("负对照的组内方差恰好为 0，会机械地压低 MS_w、抬高 F。"
                  "两个数都过线才说明坡度不是靠负对照撑起来的。")
             emit("")
-        emit("| 变体 | mean cov（各 seed） | 均值 | run 间标准差 |")
+        emit(f"| 变体 | mean {args.metric}（各 seed） | 均值 | run 间标准差 |")
         emit("|---|---|---|---|")
         for v in sorted(table):
             vals = table[v]
@@ -302,6 +314,7 @@ def main():
                 "scorable": st.mean([x["n_scorable"] for x in ss]),
                 "zero": st.mean([x["cov_zero_frac"] for x in ss]),
                 "one": st.mean([x["cov_one_frac"] for x in ss]),
+                "f1_zero": st.mean([x["f1_zero_frac"] for x in ss]),
             }
         emit("### 动作剖面（病因 (b)：策略差异有没有传导到行为）")
         emit("")
@@ -322,10 +335,12 @@ def main():
         emit("")
         emit("### 指标敏感性（病因 (c)）")
         emit("")
-        emit("| 变体 | 逐案 cov == 0 的比例 | 逐案 cov == 1 的比例 |")
-        emit("|---|---|---|")
+        emit("| 变体 | 逐案 cov == 0 的比例 | 逐案 cov == 1 的比例 | "
+             "逐案 f1 == 0 的比例 |")
+        emit("|---|---|---|---|")
         for v in sorted(agg):
-            emit(f"| `{v}` | {agg[v]['zero']:.3f} | {agg[v]['one']:.3f} |")
+            emit(f"| `{v}` | {agg[v]['zero']:.3f} | {agg[v]['one']:.3f} | "
+                 f"{agg[v]['f1_zero']:.3f} |")
         emit("")
         degen = all(a["zero"] > 0.95 or a["one"] > 0.95 for a in agg.values())
         emit(("**分布退化**（所有变体都全 0 或全 1）→ 属病因 (c)，K1 分辨不出差异。"
@@ -334,8 +349,9 @@ def main():
         emit("")
         emit("### 任务饱和（病因 (a)）")
         emit("")
-        top = max(agg.values(), key=lambda a: a["cov"])["cov"]
-        emit(f"各变体均值的最大值 = **{top:.4f}**。"
+        agg_key = "f1" if args.metric == "path_f1" else "cov"
+        top = max(agg.values(), key=lambda a: a[agg_key])[agg_key]
+        emit(f"各变体 `{args.metric}` 均值的最大值 = **{top:.4f}**。"
              + ("已接近 1 → 属病因 (a)，任务饱和，需换更难的数据集。"
                 if top > 0.95 else
                 "远未接近 1，排除病因 (a)。"))
@@ -348,17 +364,19 @@ def main():
     # 得到完全相同的 coverage、成本却差好几倍。这种对在 V_b 里贡献 0，
     # 会让 G1 的通过显得比实际更弱（坡度被低估），
     # 更重要的是：**选择流程若只看 coverage，就分不出这两个策略哪个更好**。
-    emit("## 指标分辨力检查：coverage 打平但成本不同的变体对")
+    emit(f"## 指标分辨力检查：`{args.metric}` 打平但成本不同的变体对")
     emit("")
-    emit("§14.1 规定 G1 测 `entity_coverage`，但它是派生顶点集的成员判定，")
-    emit("对「花多少代价换来这些顶点」不敏感。下面这些变体对在所有 seed 上")
-    emit("coverage 逐点相同，成本却差很多——选择流程若只看 coverage，分不出它们。")
+    emit(f"下面这些变体对在所有 seed 上 `{args.metric}` **逐点相同**，")
+    emit("成本却差很多——选择流程若只看这一个指标，分不出它们。")
+    emit("完整 FitnessKey 的第三键（cost）分得出，但 §14.1 的 G1 判据只看")
+    emit("单一指标，于是这类差异在 G1 里不可见。")
     emit("")
+    mk = "mean_f1" if args.metric == "path_f1" else "mean_cov"
     ties = []
     for n in sizes:
         means = {}
         for v in variants:
-            vals = tuple(round(results[(n, v, sd)]["mean_cov"], 9)
+            vals = tuple(round(results[(n, v, sd)][mk], 9)
                          for sd in range(args.seeds)
                          if results.get((n, v, sd)) is not None)
             if vals:
@@ -374,18 +392,22 @@ def main():
             if lo > 0 and hi / lo >= 1.5:
                 ties.append((n, vs, costs, vals[0] if vals else 0.0))
     if ties:
-        emit("| 子集 n | 打平的变体 | 逐案 mean cov | 各自 mean cost |")
+        emit(f"| 子集 n | 打平的变体 | 逐点 mean {args.metric} | 各自 mean cost |")
         emit("|---|---|---|---|")
         for n, vs, costs, cov in ties:
             detail = "，".join(f"`{v}`={costs[v]:.0f}" for v in sorted(costs))
             emit(f"| {n} | " + " vs ".join(f"`{v}`" for v in sorted(vs)) +
                  f" | {cov:.4f} | {detail} |")
         emit("")
-        emit("**含义**：V_b/V_w 过线不代表 coverage 能分辨所有策略差异。")
-        emit("这两个变体的区别是「窄 beam 根本不探索」与「全探索后过滤」，")
-        emit("质量相同、成本差数倍——完整的 FitnessKey 第三键（cost）分得出，")
-        emit("但 G1 只用 coverage 就分不出。演化期的选择若只按 coverage，")
-        emit("会把这两个当成等价，从而丢掉一条真实的选择压力。")
+        emit(f"**含义**：V_b/V_w 过线不代表 `{args.metric}` 能分辨所有策略差异。")
+        emit("实测打平的一对是 `beam1`（窄 beam，根本不探索）与 `dedup`")
+        emit("（全探索后过滤）：两者在所有 seed 上 cov 与 f1 **都**逐点相同，")
+        emit("只有成本差数倍。根因是本数据集上所有模板共享同一个 head")
+        emit("（`discloses(x0,x1)`，且 x0/x1 由 Observation::facts 定死），")
+        emit("于是「按 head 去重」必然把每个目标压成一条链，与 beam_cap=1 等效。")
+        emit("**含义**：dedup 这个旋钮在本数据集上不是独立策略轴，")
+        emit("它把有效策略空间缩小了；G1 的「7/7 动作剖面不同」只在成本维成立，")
+        emit("在产出维只有 6 个可区分的行为。")
     else:
         emit("没有发现 coverage 打平而成本差 ≥1.5× 的变体对。")
     emit("")
