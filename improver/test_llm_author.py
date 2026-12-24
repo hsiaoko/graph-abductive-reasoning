@@ -266,6 +266,59 @@ def main():
                or "(无详情)" in la.build_compile_fix_prompt(base, prev, ""),
                "空错误回灌退化成「(无详情)」而非崩溃")
 
+        # --- 8. API key 必须跟随 base_url，不能按固定优先级挑 ----------------
+        #
+        # 绑定到一次真实的阻塞 bug：诊断器与作者要用**不同服务商**的模型
+        # （模型分离），而两个脚本原先都写 `DEEPSEEK_API_KEY or DASHSCOPE_API_KEY`。
+        # 把作者指到 DashScope 时它会把 DeepSeek 的 key 发过去 → 401，
+        # 而 401 看起来像「模型不可用」，排查方向直接错。
+        # 用可区分的哨兵值替换真实 key，断言取到的是**哪一份**。
+        saved = {k: os.environ.get(k) for k in
+                 ("DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY")}
+        try:
+            os.environ["DEEPSEEK_API_KEY"] = "SENTINEL_DEEPSEEK"
+            os.environ["DASHSCOPE_API_KEY"] = "SENTINEL_DASHSCOPE"
+            dk, dsrc = la.resolve_api_key("https://api.deepseek.com")
+            qk, qsrc = la.resolve_api_key(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1")
+            expect(dk == "SENTINEL_DEEPSEEK",
+                   "deepseek 的 base_url 取到 DEEPSEEK_API_KEY")
+            expect(qk == "SENTINEL_DASHSCOPE",
+                   "dashscope 的 base_url 取到 DASHSCOPE_API_KEY（**不是** deepseek 的"
+                   "——固定优先级 `A or B` 会在这里出错）")
+            expect(dk != qk, "两个调用点能拿到不同的 key，模型分离才可能")
+            ak, _ = la.resolve_api_key("https://dashscope.aliyuncs.com/v1")
+            expect(ak == "SENTINEL_DASHSCOPE", "aliyuncs 宿主也映射到 DASHSCOPE")
+
+            # 认不出宿主时**不猜**：随便挑一个 key 会得到 401，看起来像服务不可用
+            uk, umsg = la.resolve_api_key("https://api.openai.com/v1")
+            expect(uk is None and "api-key-env" in umsg,
+                   "未知宿主返回 None 并提示用 --api-key-env，而不是猜一个 key")
+
+            # 显式指定优先于宿主推断
+            ek, esrc = la.resolve_api_key("https://api.deepseek.com",
+                                          "DASHSCOPE_API_KEY")
+            expect(ek == "SENTINEL_DASHSCOPE" and "显式指定" in esrc,
+                   "--api-key-env 显式指定时优先于宿主推断")
+
+            # 已知宿主但环境里没有对应 key：报出**缺哪个**，不拿别家顶替
+            del os.environ["DASHSCOPE_API_KEY"]
+            mk, mmsg = la.resolve_api_key("https://dashscope.aliyuncs.com/v1")
+            expect(mk is None and "DASHSCOPE_API_KEY" in mmsg,
+                   "缺对应 key 时指名缺哪个，不拿别家的顶替")
+
+            # 显式指定了一个不存在的环境变量也要说清
+            nk, nmsg = la.resolve_api_key("https://api.deepseek.com",
+                                          "NO_SUCH_ENV_VAR_XYZ")
+            expect(nk is None and "NO_SUCH_ENV_VAR_XYZ" in nmsg,
+                   "显式指定的环境变量不存在时报出它的名字")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

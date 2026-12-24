@@ -2578,6 +2578,59 @@ test 池**只评了这一次**。把它用于任何后续选择（挑 gen10、�
 
 ---
 
+### 15.25 诊断器/作者模型分离：管道打通并有回归断言，但 A/B 实验被脚手架自身混淆、B 臂被账户欠费打断（2026-12-24）
+
+两个 LLM 调用点此前都是 `deepseek-chat`。作者 prompt 明确邀请质疑诊断
+（「如果你认为这条诊断的前提不成立，**不要照它改**，先说明反证」），但同一模型
+既出诊断又执行诊断时，质疑自己上一轮的输出**既没动机也没新信息**——本会话有多次
+现场：gen6/7/8 的作者都照诊断实现（gen8 那次的修法经人工核实是 no-op），
+gen9 那次作者反而超出诊断、自己补上关键的 Assemble 预留。§10 记的 DGM 做法是
+「o1 诊断 + Claude 执行」。
+
+**管道（已完成）**：核实环境里有两个服务商的 key 且 DashScope 兼容模式可达
+（`qwen-max`/`qwen-plus` 都能应答），确实能分离且是不同家族。过程中发现一个
+**阻塞性 bug**：两个脚本都写 `DEEPSEEK_API_KEY or DASHSCOPE_API_KEY`——固定优先级、
+**不跟随 base_url**，把作者指到 DashScope 就会把 DeepSeek 的 key 发过去。修法：
+新增 `improver/llm_client.py` 只写**一份**按宿主选 key 的逻辑（认不出宿主时不猜、
+返回 None 并提示 `--api-key-env`），两脚本共用。只写一份是刻意的：本项目已在
+Gate C 的绝对下限上踩过「同一判据在 C++ 与 Python 各写一份、两边不同值而无一处报错」。
+`test_llm_author.py` +8 条断言（65→73），核心是回归断言「两个 key 都在环境里时，
+dashscope 的 base_url 必须拿到 DASHSCOPE 那一份」。
+
+**A/B 实验（跑了，但回答不了它要回答的问题）**：考题是一份**已核实机制无效**的诊断
+（`eval/lineage/gen9_blocked/diagnosis.json` 提议「候选收集循环封顶 64」，而 graph_op
+在 `Ground` 内部就扣完了，封顶收集发生在 Ground 返回之后 → 对开销毫无影响）。
+两臂同诊断、同父代源码、同 stats/failures：
+
+- **臂 A（deepseek，同模型）**：Gate A/0 一次过，**没有**照抄无效修法，改用有界
+  `Ground(motif, max_expansions)` + reserve 50 + `kMaxExtensionExpansions=4096`；
+  评测质量与 gen9 **逐位相同**（f1 0.4147 / recall 0.4510 / cov 0.6422、零链 0、
+  19 案 3 跳），cost 686 略高于 gen9 的 630（reserve 更小、延伸花得更多）。
+- **臂 B（qwen-max，不同模型）**：首次产出**编译不过**（括号不匹配、Gate A/0 双红）；
+  编译错误回灌重试**触发了**，但重试调用返回 HTTP 400。
+
+**为什么这个实验无效**：臂 A 偏离诊断**不能归因于「同模型也会质疑」**——
+`contract.md` 现在明写「⚠ 多跳延伸必须用有界 Ground」、`api_digest` 也含该签名
+（都是 gen9 之后补的）。臂 A 的说明里**成因照抄诊断、只换了改动**，形态正是
+「跟着契约走」。**脚手架里已写着答案时，测不出模型的独立性**；要干净地测，
+需要一份「修法无效、且契约与 api_digest 里没有现成正确答案」的诊断。
+
+**B 臂的真阻塞**：400 的响应体是 `{"code":"Arrearage"}`——**DashScope 账户欠费**。
+时间线吻合：B 臂首次大请求成功、重试时余额耗尽，此后连 `max_tokens:5` 的最小请求
+也返回 Arrearage，同期 deepseek 正常。属外部阻塞，需充值后重跑。
+
+**顺带修的可诊断性缺口**：`llm_author.py` 的**重试**路径把 `HTTPError` 与
+`URLError/TimeoutError` 合并捕获、只打 `str(exc)`，于是只看到「HTTP Error 400:
+Bad Request」——据此先误猜成 prompt 超长，手动打出响应体才看到 Arrearage。
+主调用路径本来就带 body，只有重试路径漏了，现已对齐。**教训**：状态行不含真因，
+`HTTPError` 必须读 body；凡是把多种异常合并成一句 `f"{exc}"` 的地方，都要问
+「这个 str() 里有没有排查需要的信息」。
+
+详见 `eval/model_separation/report.md`（含臂 A 的 solver.cc / manifest / results /
+LLM 原始输出，与臂 B 编译失败的源码留证）。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2591,7 +2644,7 @@ test 池**只评了这一次**。把它用于任何后续选择（挑 gen10、�
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（**26** 项检查 / **924** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（**26** 项检查 / **932** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
@@ -2632,4 +2685,6 @@ strict-aliasing UB，真因是**插件 ABI 错位**（新虚函数插在 vtable 
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，
-已证为信息结构墙）、诊断器/作者模型分离（当前都是 deepseek-chat）。
+已证为信息结构墙）、**诊断器/作者模型分离的 A/B 结论**（管道与回归断言已落地、
+key 跟随 base_url，见 §15.25；但 A 臂被 contract.md 已有的答案混淆、B 臂被
+DashScope 账户欠费打断，故「不同模型是否更会质疑诊断」仍未回答）。

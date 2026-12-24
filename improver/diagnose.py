@@ -46,6 +46,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import premises as premise_lib  # noqa: E402  同目录模块
+from llm_client import resolve_api_key  # noqa: E402  同目录模块
 
 csv.field_size_limit(10**9)
 
@@ -667,6 +668,10 @@ def main():
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    ap.add_argument("--api-key-env", default="",
+                    help="显式指定 API key 的环境变量名。默认按 --base-url 的宿主"
+                         "自动选（deepseek→DEEPSEEK_API_KEY、dashscope/aliyuncs→"
+                         "DASHSCOPE_API_KEY）；接其他服务商时用本项")
     ap.add_argument("--temperature", type=float, default=0.3)
     ap.add_argument("--save-raw", default="")
     args = ap.parse_args()
@@ -710,10 +715,12 @@ def main():
         out["issue"].setdefault("expected_premise_changes",
                                 RULE_EXPECTED_CHANGES.get(out["issue"]["id"], []))
     else:
-        api_key = (os.environ.get("DEEPSEEK_API_KEY")
-                   or os.environ.get("DASHSCOPE_API_KEY"))
+        # key 必须**跟随 base_url**，不能用固定优先级挑一个：诊断器与作者要能用
+        # 不同服务商的模型（模型分离），拿错 key 会得到 401，看起来像「模型不可用」。
+        api_key, key_src = resolve_api_key(args.base_url, args.api_key_env)
         if not api_key:
-            print("没有 API key；用 --offline 跑规则诊断，或先设置 key",
+            print(f"拿不到 API key：{key_src}\n"
+                  "用 --offline 跑规则诊断，或设置对应的 key / 用 --api-key-env 指定",
                   file=sys.stderr)
             return 2
         prompt = DIAG_PROMPT.format(

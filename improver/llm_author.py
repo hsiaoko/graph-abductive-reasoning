@@ -49,6 +49,9 @@ import sys
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from llm_client import resolve_api_key  # noqa: E402  同目录模块
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTRACT = os.path.join(ROOT, "improver", "contract.md")
 GOLDEN_HEADER = "harness_api.h"
@@ -587,6 +590,12 @@ def main():
                          "第 n 代（n≥1）应当由它驱动，否则代际链是断的")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    ap.add_argument("--api-key-env", default="",
+                    help="显式指定 API key 的环境变量名。默认按 --base-url 的宿主"
+                         "自动选（deepseek→DEEPSEEK_API_KEY、dashscope/aliyuncs→"
+                         "DASHSCOPE_API_KEY）；接其他服务商时用本项。"
+                         "作者与诊断器用不同模型是刻意设计：同一模型既出诊断又"
+                         "执行诊断时，质疑自己上一轮的输出既没动机也没新信息")
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++-14"))
     ap.add_argument("--save-raw", default="", help="把 LLM 原始输出存到此路径")
@@ -638,11 +647,14 @@ def main():
             with open(failures, encoding="utf-8") as f:
                 failures = f.read()
 
-        api_key = (os.environ.get("DEEPSEEK_API_KEY")
-                   or os.environ.get("DASHSCOPE_API_KEY"))
+        # key 必须**跟随 base_url**，不能用固定优先级挑一个：作者与诊断器要能用
+        # 不同服务商的模型（模型分离实验的前提），拿错 key 会得到 401，
+        # 而 401 看起来像「模型不可用」，把排查引向错误的方向。
+        api_key, key_src = resolve_api_key(args.base_url, args.api_key_env)
         if not api_key:
-            print("没有 DEEPSEEK_API_KEY 或 DASHSCOPE_API_KEY；"
-                  "用 --offline 打通链路，或先设置 key", file=sys.stderr)
+            print(f"拿不到 API key：{key_src}\n"
+                  "用 --offline 打通链路，或设置对应的 key / 用 --api-key-env 指定",
+                  file=sys.stderr)
             return 2
         diagnosis_text = "(无诊断)"
         if args.diagnosis:
@@ -752,9 +764,16 @@ def main():
         try:
             raw = call_llm(fix_prompt, args.model, args.base_url, api_key,
                            args.temperature)
-        except (urllib.error.HTTPError, urllib.error.URLError,
-                TimeoutError) as exc:
-            print(f"重试调用失败：{exc}", file=sys.stderr)
+        except urllib.error.HTTPError as exc:
+            # 必须带响应体：HTTPError 的 str() 只有「HTTP Error 400: Bad Request」，
+            # 而真因在 body 里（实测一次是 {"code":"Arrearage"} 账户欠费，
+            # 只看状态行会误猜成 prompt 超长）。与主调用路径同一口径。
+            print(f"重试调用失败：HTTP {exc.code}: "
+                  f"{exc.read().decode('utf-8', 'replace')[:400]}",
+                  file=sys.stderr)
+            break
+        except (urllib.error.URLError, TimeoutError) as exc:
+            print(f"重试调用失败（网络）：{exc}", file=sys.stderr)
             break
         if args.save_raw:
             with open(f"{args.save_raw}.retry{compile_retries}", "w",

@@ -1,0 +1,25 @@
+{
+ "gen": 9,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/sep_A/solver.cc",
+ "so_path": "/tmp/sep_A/solver.so",
+ "content_hash": "7bd054f1c85b224c",
+ "declared_version": "gen9-v1",
+ "diagnosis": "诊断：多跳延伸段的 `api.Ground(next_motif)` 是无上界调用，`BindChainExtension` 释放了 `head->var_dst` 后对上一跳 dst 顶点枚举全部出边；高度数顶点上单次枚举可达 ~100001 次 expansion，一次就吃穿整案 graph_op 预算（1350），导致后续 `Assemble` 被 `BudgetExhausted` 挡住，连首跳已认证的链也一并丢失（19 案零链、spent_certificate=0）。\n修复：延伸段改用有界 `api.Ground(next_motif, max_expansions)`，上限取 `remaining(kGraphOp)` 并预留 `Assemble` 余量；撞上限时把结果当部分结果处理（不当作穷尽），其余逻辑不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/sep_A/solver.so /tmp/sep_A/solver.cc",
+ "diagnosis_path": "eval/lineage/gen9_blocked/diagnosis.json",
+ "api_digest_chars": 16638,
+ "prompt_chars": 50255,
+ "cache_key": "gen9-7bd054f1c85b224c",
+ "compile_retries": 0
+}
