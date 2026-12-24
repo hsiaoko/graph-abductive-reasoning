@@ -413,6 +413,10 @@ RunResult DefaultHarness::RunOnce(const Instance& instance,
   result.guidance_calls = api.guidance_calls();
   result.guidance_fallbacks = api.guidance_fallbacks();
   result.guidance_rejected = api.guidance_rejected();
+  // 成本归因：让诊断能区分 graph_op 沉淀是「一次枚举爆炸」还是「多次廉价
+  // 枚举累积」（总量相同、修法相反）。见 RunResult 同名字段注释。
+  result.max_single_ground_graph_op = api.max_single_ground_graph_op();
+  result.ground_calls = api.ground_calls();
   result.budget_exhausted = ledger.search_budget_exhausted();
   return result;
 }

@@ -787,6 +787,66 @@ def main():
         else:
             print("  SKIP  缺 gen5/gen6 结果，跳过多跳探针的实测核对")
 
+        # --- 22. 「graph_op 沉淀是单次枚举爆炸还是多次廉价累积」探针 --------
+        #
+        # gen9 诊断暴露的盲区：zero_chain_cases_exhaust_budget 能定位沉淀分量是
+        # graph_op（Ground），但分不出「一次枚举爆炸」与「多次廉价累积」——总量
+        # 相同、修法相反。第 9 代诊断据此把沉淀误判成「16 个模板的 Ground」、
+        # 提议给首跳加配额（no-op）。这条探针用 Kernel 新导出的单次最大 Ground
+        # 枚举（max_single_ground_graph_op）区分两者。
+        g8res = os.path.join(ROOT, "eval", "lineage", "gen8", "results.tsv")
+        if os.path.exists(g8res):
+            def sink(res):
+                ps = {p.id: p
+                      for p in pm.all_probes(cases, guid, res, None, 1350)}
+                return ps["ground_op_sink_is_single_enumeration"]
+
+            s8 = sink(g8res)
+            expect(s8.holds is True,
+                   f"gen8 耗尽案单次 Ground 原始枚举 {s8.value['mean_single_ground_enumeration_raw']}"
+                   f" > 预算 {s8.value['mean_spent_graph_op_capped']} → 判**单次爆炸**")
+            expect(s8.value["single_ground_over_budget_x"] > 1.0,
+                   "单次枚举超过整案预算（一次 Ground 独自烧光预算）")
+
+            # 合成「分散」与「缺列」两种对照，证明探针能变绿也能保持红/None。
+            with open(g8res, encoding="utf-8") as fh:
+                rows8 = list(csv.DictReader(
+                    (l for l in fh if not l.startswith("#")), delimiter="\t"))
+            hdr8 = list(rows8[0].keys())
+            tmpd4 = tempfile.mkdtemp(prefix="rsi_sink_")
+            try:
+                # (a) 分散：单次枚举小、调用次数多 → holds=False
+                fp = os.path.join(tmpd4, "distributed.tsv")
+                with open(fp, "w", encoding="utf-8") as fh:
+                    fh.write("\t".join(hdr8) + "\n")
+                    for r in rows8:
+                        rr = dict(r)
+                        if rr.get("budget_exhausted") == "1":
+                            rr["max_single_ground_graph_op"] = "50"
+                            rr["ground_calls"] = "30"
+                        fh.write("\t".join(str(rr.get(c, "")) for c in hdr8) + "\n")
+                sd = sink(fp)
+                expect(sd.holds is False,
+                       f"单次枚举 50 ≪ 预算、Ground 调 30 次 → 判**多次廉价累积**"
+                       f"（不是单次爆炸）")
+
+                # (b) 缺列：旧结果文件没有成本归因列 → holds=None（不可判定，
+                #     不能默认 False，否则把盲区静默读成「沉淀是分散的」）
+                hdr_nc = [c for c in hdr8
+                          if c not in ("max_single_ground_graph_op", "ground_calls")]
+                fp2 = os.path.join(tmpd4, "no_col.tsv")
+                with open(fp2, "w", encoding="utf-8") as fh:
+                    fh.write("\t".join(hdr_nc) + "\n")
+                    for r in rows8:
+                        fh.write("\t".join(str(r.get(c, "")) for c in hdr_nc) + "\n")
+                sn = sink(fp2)
+                expect(sn.holds is None,
+                       "结果文件缺成本归因列 → holds=None（不可判定，不误报 False）")
+            finally:
+                shutil.rmtree(tmpd4, ignore_errors=True)
+        else:
+            print("  SKIP  缺 gen8 结果，跳过 graph_op 沉淀探针的实测核对")
+
     print()
     print("全部通过" if g_failures == 0 else "存在失败", end="")
     print(f"（{g_checks} 项断言，失败 {g_failures} 项）")

@@ -711,18 +711,122 @@ def runtime_probes(results_path):
 
     zero = [r for r in ok if int(_fnum(r, "chains")) == 0]
     zero_exhausted = sum(1 for r in zero if r.get("budget_exhausted") == "1")
+    # 零链耗尽案到底把预算烧在**哪个分量**——这决定该修哪里，而只看
+    # budget_exhausted 这一个布尔分不出来（2026-12-24 第 9 代诊断实测：
+    # 它知道 19 案耗尽预算，却把成因归到「首跳 Certify 循环」，提议给首跳
+    # application 加上限——而成本模型直接证伪：Ground 扣 kGraphOp，Certify
+    # 只扣 kPredicateEval + kCertificate、**从不扣 kGraphOp**，所以 graph_op
+    # 被烧光只可能是 Ground 枚举，给 Certify 加上限是 no-op）。
+    zex = [r for r in zero if r.get("budget_exhausted") == "1"]
+
+    def _zmean(k):
+        return round(st.mean([_fnum(r, k) for r in zex]), 3) if zex else 0.0
+
+    z_gop = _zmean("spent_graph_op")
+    z_pred = _zmean("spent_predicate_eval")
+    z_cert = _zmean("spent_certificate")
+    if not zex:
+        sink = "n/a（无零链耗尽案）"
+    elif z_gop >= max(z_pred, z_cert):
+        sink = "graph_op（= Ground 枚举；Certify 不扣此分量）"
+    else:
+        sink = "predicate_eval/certificate（= Certify/Check）"
     probes.append(Probe(
         "zero_chain_cases_exhaust_budget",
         "零链案的预算是耗尽的（钱花完了但没产出）",
         {"zero_chain_cases": len(zero),
-         "of_which_exhausted": zero_exhausted},
+         "of_which_exhausted": zero_exhausted,
+         "exhausted_mean_spent_graph_op": z_gop,
+         "exhausted_mean_spent_predicate_eval": z_pred,
+         "exhausted_mean_spent_certificate": z_cert,
+         "budget_sink_component": sink},
         holds=(len(zero) == 0 or zero_exhausted == len(zero)),
-        if_true="零链案的成因是**预算被烧光**，不是「没有可用模板」或"
-                "「Ground 产出 0 个应用」。诊断应指向预算分配，"
-                "而不是指向绑定或类型约束。",
+        if_true="零链案的成因是**预算被烧光**，不是「没有可用模板」。但**先看 "
+                "value.budget_sink_component 定位烧在哪个分量**：Ground 扣 "
+                "kGraphOp（rooted 枚举，全系统最贵），Certify 只扣 kPredicateEval "
+                "+ kCertificate、**从不扣 kGraphOp**（kernel_runtime.cc）。所以若 "
+                "graph_op 是耗尽分量而 predicate_eval/certificate 很小，沉淀必在 "
+                "**Ground 枚举**——「首跳 Certify 循环烧光 graph_op」在成本模型上"
+                "不可能，给首跳 application 加 Certify 上限是 no-op。若 solver 有"
+                "多跳延伸（free 变量的再 Ground 会枚举该顶点**全部出边**，高度数"
+                "顶点上一次就能烧光预算），延伸 Ground 才是沉淀处：要给它加成本"
+                "上界（候选数上限 / 按度截断 / 为 Assemble 预留预算），并确认 "
+                "Assemble 不被延伸失败拖垮（首跳链应先保住），而不是动首跳循环。",
         if_false="有零链案并未耗尽预算，说明它们在预算之内就什么都没找到，"
                 "成因与预算无关。",
-        source="评测结果的 chains / budget_exhausted 列"))
+        source="评测结果的 chains / budget_exhausted / spent_* 列 + Kernel 成本模型"))
+
+    # --- graph_op 沉淀是「单次枚举爆炸」还是「多次廉价枚举累积」 -----------
+    #
+    # 这条探针补的是 2026-12-24 第 9 代诊断暴露的盲区。zero_chain_cases_
+    # exhaust_budget 能定位沉淀**分量**是 graph_op（Ground），但分不出是
+    # 「一次 Ground 枚举爆炸」还是「模板循环把每个模板廉价 Ground 一遍累积」——
+    # 两者 spent_graph_op 总量可以完全相同，而修法相反：前者要给那次昂贵的
+    # Ground 加成本上界，后者要减调用次数/重分预算。第 9 代诊断正是把它误判成
+    # 后者（「16 个模板的 Ground 枚举」），提议给首跳加配额、还声明「不动多跳
+    # 扩展」——而真正爆炸的是多跳延伸的 Ground（释放 var_dst 后枚举该顶点全部
+    # 出边）。光看结果总量分不出来，需要 Kernel 提供**单次 Ground 的最大扣费**。
+    #
+    # 数据来自 RunResult.max_single_ground_graph_op（单次 Ground 的 expansions
+    # 最大值）与 ground_calls（调用次数），由 driver 导出成列。在**预算耗尽案**
+    # 上算集中度 = 单次最大 / 该案 graph_op 总量：接近 1 = 一次枚举烧光了预算。
+    exh = [r for r in ok if r.get("budget_exhausted") == "1"]
+    has_col = bool(exh) and ("max_single_ground_graph_op" in exh[0])
+    if not has_col:
+        # 旧结果文件没有这两列（成本归因是 2026-12-24 才加的）。判 None 而不是
+        # False：「测不出来」与「测出来是分散的」必须可区分，否则会把这个盲区
+        # 静默读成「沉淀是分散的」、又把诊断引向「减模板数」的错误方向。
+        probes.append(Probe(
+            "ground_op_sink_is_single_enumeration",
+            "预算耗尽案的 graph_op 沉淀集中在**单次** Ground 枚举（一次爆炸）",
+            {"note": "结果文件缺 max_single_ground_graph_op / ground_calls 列，"
+                     "无从判定（需用含成本归因列的 driver 重跑）"},
+            holds=None,
+            source="评测结果的 max_single_ground_graph_op / ground_calls 列"))
+    else:
+        # 口径要点：max_single_ground_graph_op 是单次 Ground 的**原始枚举规模**
+        # （expansions，账本按剩余额度封顶前的值），spent_graph_op 是**被封顶后**
+        # 的实际扣费总量。耗尽案的 spent_graph_op ≈ 预算上限。所以「单次原始枚举
+        # > 全案封顶扣费」意味着**一次 Ground 枚举独自就能烧光整个预算**——这正是
+        # 单次爆炸的判据，且两个量口径不同（原始 vs 封顶）要讲清，否则比值 >1 会被
+        # 误读成自相矛盾。
+        budget_proxy = (round(st.mean([_fnum(r, "spent_graph_op")
+                                       for r in exh]), 1) if exh else 0.0)
+        mean_max = (round(st.mean([_fnum(r, "max_single_ground_graph_op")
+                                   for r in exh]), 1) if exh else 0.0)
+        mean_calls = (round(st.mean([_fnum(r, "ground_calls")
+                                     for r in exh]), 2) if exh else 0.0)
+        over = (round(mean_max / budget_proxy, 2)
+                if budget_proxy > 0 else 0.0)
+        probes.append(Probe(
+            "ground_op_sink_is_single_enumeration",
+            "预算耗尽案里**单次** Ground 的原始枚举规模已超过整案 graph_op 预算"
+            "（一次枚举独自烧光预算 = 单次爆炸，非多次廉价累积）",
+            {"exhausted_cases": len(exh),
+             "mean_single_ground_enumeration_raw": mean_max,
+             "mean_spent_graph_op_capped": budget_proxy,
+             "single_ground_over_budget_x": over,
+             "mean_ground_calls": mean_calls,
+             "note": "single_ground_enumeration 是原始 expansions（封顶前），"
+                     "spent_graph_op 是封顶后扣费；前者 > 后者即一次枚举 exceeds 预算"},
+            holds=(budget_proxy > 0 and mean_max > budget_proxy),
+            if_true=f"预算耗尽案里，单次 Ground 的**原始枚举规模**（{mean_max}）"
+                    f"已超过整案 graph_op 封顶扣费（{budget_proxy}）的 {over}×——"
+                    f"**一次 Ground 枚举独自就能烧光整个预算**（而这些案 Ground 只调了 "
+                    f"{mean_calls} 次）。这是单次枚举爆炸，不是多次廉价累积。结合 src "
+                    f"定位是哪次 Ground：若 solver 有多跳延伸（释放 head 的 dst 变量后"
+                    f"再 Ground 会枚举该顶点**全部出边**，这里一次就枚举了 ~{mean_max} "
+                    f"条），爆炸的就是**延伸 Ground**。修法：给那次 Ground 加成本上界"
+                    f"（候选数上限 / 按出度提前截断 / 为后续 Assemble 预留预算），"
+                    f"**不是**减少模板数或给首跳 Certify 加上限（首跳 Ground 廉价、"
+                    f"不是沉淀处）。还要确认延伸失败不拖垮首跳：Assemble 在延伸循环"
+                    f"之后、延伸耗尽预算会让 Assemble 被 BudgetExhausted 挡住，则首跳"
+                    f"已认证的链也一起丢（应先保住单跳链再延伸）。",
+            if_false="graph_op 沉淀**分散在多次廉价 Ground**（单次原始枚举 ≪ 预算、"
+                     "ground_calls 大），是模板循环逐次累积；该修的是调用次数 / 预算"
+                     "分配，不是某一次 Ground。",
+            source="评测结果的 max_single_ground_graph_op / ground_calls / "
+                   "spent_graph_op 列"))
 
     # head 去重的可行性：链数远大于案数，说明每个目标产出了多条链
     chains = [int(_fnum(r, "chains")) for r in ok]

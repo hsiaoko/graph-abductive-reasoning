@@ -85,6 +85,27 @@ class KernelRuntime final : public SolverApi {
   std::size_t guidance_fallbacks() const noexcept { return guidance_fallbacks_; }
   std::size_t guidance_rejected() const noexcept { return guidance_rejected_; }
 
+  // **单次** Ground 调用扣掉的 kGraphOp 的最大值（= 该次 rooted 枚举的
+  // expansions 数）。配合 ground_calls() 与 spent[kGraphOp] 总量，能区分
+  // 两种「graph_op 被烧光」的形态——而只看总量分不出（2026-12-24 第 8/9 代
+  // 实测的诊断盲区）：
+  //   (a) 一次枚举爆炸：单次原始枚举数 ≥ 预算上限（如多跳延伸把 head 的 dst
+  //       变量释放后，再 Ground 枚举该顶点的**全部出边**，高度数顶点上一次
+  //       枚举就能独自烧光整个预算）。该修的是那次昂贵的 Ground（给延伸加
+  //       成本上界）。
+  //   (b) 多次廉价枚举累积：单次原始枚举 ≪ 预算、ground_calls 很大（如模板
+  //       循环把每个模板都 Ground 一遍）。该修的是调用次数/预算分配。
+  // 两者的修法相反，而 spent[kGraphOp] 总量对两者完全相同。
+  //
+  // ⚠ 口径：本值是单次 Ground 的**原始枚举规模**（expansions，账本按剩余额度
+  // 封顶**之前**的量），而 spent[kGraphOp] 是封顶**之后**的实际扣费。所以本值
+  // **可以超过** spent[kGraphOp] 乃至超过预算上限——而那恰恰是 (a) 的信号
+  // （一次枚举的原始工作量就 exceeds 整个预算）。实测第 8 代：单次延伸 Ground
+  // 原始枚举 100001 条边，而全案 graph_op 扣费被封顶在 1350。
+  double max_single_ground_graph_op() const noexcept {
+    return max_ground_expansions_;
+  }
+
   // Solver 到底调没调 Finalize、调了几次。
   //
   // 调 0 次是硬故障而不是「答案为空」：K2 从未执行，此时任何 K1 分数
@@ -196,6 +217,10 @@ class KernelRuntime final : public SolverApi {
   std::unique_ptr<StateImpl> state_impl_;
 
   std::size_t ground_calls_ = 0;
+  // 单次 Ground 扣掉的 kGraphOp 最大值（expansions）。见
+  // max_single_ground_graph_op() 的注释——用于区分「一次枚举爆炸」与
+  // 「多次廉价枚举累积」，两者总量相同但修法相反。
+  double max_ground_expansions_ = 0.0;
   std::size_t check_calls_ = 0;
   std::size_t guidance_calls_ = 0;
   std::size_t guidance_fallbacks_ = 0;

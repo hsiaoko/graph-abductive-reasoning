@@ -217,6 +217,13 @@ GroundingResult KernelRuntime::Ground(const Motif& motif) {
     deps_.ledger->Charge(CostComponent::kPredicateEval,
                          static_cast<double>(enumerated.predicate_checks));
   }
+  // 记录单次 Ground 的最大枚举规模，供 harness 填 RunResult、让诊断能区分
+  // 「一次枚举爆炸」与「多次廉价枚举累积」（两者 spent[kGraphOp] 总量相同、
+  // 修法相反）。无论账本是否装配都记——它是诊断量，不是计费量。
+  const double expansions = static_cast<double>(enumerated.expansions);
+  if (expansions > max_ground_expansions_) {
+    max_ground_expansions_ = expansions;
+  }
 
   out.applications.reserve(enumerated.hits.size());
   for (const MatchHit& hit : enumerated.hits) {

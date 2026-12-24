@@ -313,6 +313,7 @@ const char* const kColumns =
     "gate_c_pass\tgate_c_accounted_ratio\tkernel_wall_ms\t"
     "has_first_certificate\tpost_first_cert_spend_fraction\t"
     "graph_op_at_first_cert\tgraph_op_after_first_cert\t"
+    "max_single_ground_graph_op\tground_calls\t"
     "phase_ground_ms\tphase_check_ms\tphase_certify_ms\tphase_assemble_ms\t"
     "phase_invalidate_ms\tphase_finalize_ms\tphase_guidance_ms\t"
     "phase_solver_side_ms";
@@ -426,6 +427,9 @@ enum Col : std::size_t {
   kPostFirstCertFrac,
   kGraphOpAtFirstCert,
   kGraphOpAfterFirstCert,
+  // --- 成本归因：graph_op 沉淀是「一次枚举爆炸」还是「多次廉价枚举」 ---
+  kMaxSingleGroundGop,
+  kGroundCalls,
   kPhaseFirst,     // 之后 kKernelPhaseCount 列是各阶段墙钟
   kColumnCount = kPhaseFirst + k::kKernelPhaseCount,
 };
@@ -793,6 +797,11 @@ int main(int argc, char** argv) {
     row.Set(kGraphOpAfterFirstCert,
             r.spent[static_cast<std::size_t>(k::CostComponent::kGraphOp)] -
                 gop_at);
+    // 成本归因：单次最大 Ground 扣费 + Ground 调用次数。诊断用这两者把
+    // graph_op 沉淀区分为「一次枚举爆炸」（max ≈ 总量）与「多次廉价枚举
+    // 累积」（max ≪ 总量、calls 大），两者修法相反。
+    row.Set(kMaxSingleGroundGop, r.max_single_ground_graph_op);
+    row.Set(kGroundCalls, static_cast<double>(r.ground_calls));
     for (std::size_t ph = 0; ph < k::kKernelPhaseCount; ++ph) {
       row.Set(kPhaseFirst + ph, r.phase_wall_ms[ph]);
     }

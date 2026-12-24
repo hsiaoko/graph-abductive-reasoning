@@ -2338,6 +2338,76 @@ Assemble 预留预算；(b) **先保住首跳再延伸**——把单跳链先 As
 
 ---
 
+### 15.22 成本归因到单次 Ground：诊断终于命中延伸爆炸，但 recall 天花板撞上了 **Kernel 能力缺口**（2026-12-24）
+
+§15.21 末尾，第 9 代诊断（增强 if_false 后）正确判出「沉淀在 Ground 不在 Certify」，
+却把它归到「16 个模板的首跳 Ground」、提议给首跳加配额并声明「不动多跳扩展」——
+而真正爆炸的是延伸 Ground。根因是 `spent[kGraphOp]` **只有总量**，分不出「一次枚举
+爆炸」与「多次廉价枚举累积」（两者总量相同、修法相反）。这一节补上成本归因，并据此
+得到一个架构级结论。
+
+#### 一、Kernel 提供单次 Ground 的枚举规模
+
+`KernelRuntime::Ground` 里记录每次调用的 `enumerated.expansions` 最大值
+（`max_single_ground_graph_op()`）与调用次数（`ground_calls()`），harness 填进
+`RunResult`，driver 导出成两列。⚠ 口径：`max_single_ground_graph_op` 是单次枚举的
+**原始 expansions（账本封顶前）**，可以超过 `spent[kGraphOp]`（封顶后）乃至预算上限
+——而那恰是「一次枚举独自就能烧光预算」的信号（实测第 8 代单次延伸 Ground 原始枚举
+**100001** 条边，全案 graph_op 扣费封顶在 1350）。新探针
+`ground_op_sink_is_single_enumeration` 据此判定：耗尽案里「单次原始枚举 > 全案封顶
+扣费」→ 单次爆炸（holds=True）；反之 → 多次廉价累积（False）；旧结果缺这两列 →
+None（不可判定，不误报 False）。
+
+#### 二、诊断一次命中正确根因
+
+带上成本归因列重诊断 gen8，**attempts=1、0 驳回**，issue
+`bound-extension-ground-enumeration` 精确描述：「延伸段 `api.Ground(next_motif)` 在
+释放 var_dst 后对上一跳 dst 顶点做**无上界出边枚举**，单次原始 expansions 达 ~100001，
+一次超过整案预算 1350 → 延伸 Ground 耗尽预算 → 后续 Assemble 被 BudgetExhausted 挡住
+→ 连首跳已认证的链一起丢失（零链 + spent_certificate=0）」。这与人工逐行核对 + gen6/7/8
+差分得到的根因**完全一致**。成本归因支架把诊断从「3 次驳回 + 错误归因」变成「一次命中」。
+
+#### 三、但诊断提议的修法**机制上无效**——而真正的修法撞上 Kernel 能力缺口
+
+诊断的改动是「延伸段候选收集循环最多检查前 64 个 application」。**这无效**：graph_op
+是在 `KernelRuntime::Ground` **内部**按 `enumerated.expansions` 扣的（kernel_runtime.cc），
+在 Solver 拿到 `applications` **之前**就已扣费、预算已耗尽；封顶「收集循环」发生在
+Ground 返回**之后**，太晚了。要真正止住爆炸，必须在**调用那次昂贵 Ground 之前**就知道
+它会多大（按出度跳过/截断），或让 Ground 本身有界。
+
+查 `solver_api.h`：`SchemaView` 只暴露**全局** `vertex_count()/edge_count()`，
+**没有逐顶点出度、没有出边枚举、`Ground(motif)` 也没有有界变体**。`LedgerView` 能让
+Solver 在 Ground 前查 `remaining(kGraphOp)`，但**无法预知这次 Ground 会枚举多少**
+（取决于顶点出度，未暴露）。所以：
+
+> **Solver 用现有 Kernel API 无法界定延伸 Ground 的枚举成本。**
+
+这是一个 **Kernel 能力缺口**，不是 Solver 策略问题。而 RSI 循环只演化 **Solver**、
+Kernel 是 frozen 的（§11.1：改 Kernel 须走人工审计）——**循环自己生成不出这个能力**。
+换言之：recall 结构天花板（0.838）靠多跳突破，多跳要靠有界延伸，而有界延伸要 Kernel
+提供「逐顶点出度」或「有界 Ground（枚举至多 N / 到 graph_op 上限即停）」之一。gen6/7/8/9
+四代都卡在这一点上：gen6 贪心过度延伸、gen7 var_dst 钉死零延伸、gen8 释放后延伸爆炸、
+gen9 诊断对了根因但修法够不着——**全因为 Solver 无法控制单次 Ground 的枚举规模**。
+
+唯一不需要新 Kernel 能力的缓解是「为 Assemble 预留预算 / 先 Assemble 单跳链再延伸」，
+它能止住 gen8 的**灾难性回归**（首跳链不再被延伸失败拖垮，recall 回到 ~0.451），
+但**不能让多跳产出**（延伸仍会爆炸、仍盖不住 golden 中间实体）。即：Solver 侧最多
+把 gen8 修回 gen5 水平，**突破 recall 天花板必须动 Kernel**。
+
+#### 四、结论与待人决定
+
+- 成本归因支架（`max_single_ground_graph_op` + `ground_calls` + 探针）已落地、有测试、
+  让诊断能定位单次枚举爆炸——这是独立有价值的交付物，已并入契约（25 项全绿、
+  断言总数 **915**：harness_test 因新 RunResult 字段 106→110、test_improver 因新探针
+  133→137）。
+- 现役仍是 **gen5**（f1 0.4706、旋钮空间最优）。gen6/7/8 均被拒，gen9 **未生成**
+  （诊断的修法经核实无效， authoring 它只会白烧一代）。
+- **一个待人决定的 §11.1 Kernel 变更**：要不要给 Kernel 加「有界 Ground」或「逐顶点
+  出度暴露」，让 Solver 能界定延伸枚举、从而真正攻 recall 天花板。这是 frozen Kernel
+  的能力扩展，须走人工审计；不加，则 recall 天花板在当前架构下不可破，多跳方向到此为止。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2351,7 +2421,7 @@ Assemble 预留预算；(b) **先保住首跳再延伸**——把单跳链先 As
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **907** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **915** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
@@ -2367,9 +2437,16 @@ recall_at_ceiling` 解锁诊断、给 LLM_author 补编译错误回灌重试，�
 var_dst 被钉死致多跳零触发，行为退回 gen5、reject（§15.20）、**第 8 代释放
 var_dst：改进探针 if_false 指引后诊断一次命中根因、作者精确实现（+3 行），但
 延伸 Ground 在高度数顶点爆预算 + Assemble 在延伸循环之后，致 19 案连首跳链都
-丢失、recall 反降，reject**（§15.21）。现役是 **gen5**（gen6/gen7/gen8 均被拒）。
-recall 天花板（0.838）仍未突破，gen9 需：延伸 Ground 成本上界 + 先保住首跳再
-延伸 + beam 打分能选中 golden 中间实体。
+丢失、recall 反降，reject**（§15.21）、**第 9 代未生成**：补成本归因到单次 Ground
+（`max_single_ground_graph_op`）后诊断一次命中正确根因（延伸 Ground 单次枚举
+100001 条边、一次烧光预算、Assemble 被挡住丢首跳），但它提议的「封顶候选收集」
+经核实**机制无效**（graph_op 在 Ground 内部、Solver 拿到 applications 之前就扣完了）；
+真正的修法（按出度跳过/有界 Ground）撞上 **Kernel 能力缺口**——SchemaView 只有
+全局 edge_count、无逐顶点出度、Ground 无有界变体，Solver 无法界定单次枚举规模
+（§15.22）。现役是 **gen5**（gen6/gen7/gen8 均被拒）。
+**recall 天花板（0.838）在当前架构下不可破**：突破它须给 frozen Kernel 加「有界
+Ground」或「逐顶点出度暴露」（§11.1 人工审计变更），这是待人决定的岔口；
+Solver 侧最多把 gen8 修回 gen5 水平（先保住首跳），不能让多跳产出。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，

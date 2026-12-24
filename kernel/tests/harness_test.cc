@@ -430,6 +430,23 @@ int main() {
            "快照含首证那次 Certify 自己的谓词求值开销"
            "（说明快照取在 Charge 之后，不是之前）");
 
+    // --- 成本归因：单次最大 Ground 枚举 + Ground 调用次数 ---
+    //
+    // 这两个量让诊断能区分「一次枚举爆炸」与「多次廉价枚举累积」（总量相同、
+    // 修法相反）。HonestSolver 至少 Ground 一次，故 ground_calls ≥ 1；
+    // max_single_ground_graph_op 是单次枚举的原始 expansions，非负，且因为
+    // 至少有一次 Ground，它应当 > 0（除非该图恰好零扩展，那也 ≥ 0）。
+    Expect(r.ground_calls >= 1, "至少调用过一次 Ground → ground_calls ≥ 1");
+    Expect(r.max_single_ground_graph_op >= 0.0,
+           "单次最大 Ground 枚举规模非负");
+    Expect(r.max_single_ground_graph_op > 0.0,
+           "HonestSolver 的 Ground 真有枚举（max_single_ground > 0）");
+    // 单次最大值不得超过 graph_op 总扣费的「原始上界」意义下的总量——
+    // 但注意它是**封顶前**的原始 expansions，可以超过 spent[kGraphOp]
+    // （封顶后）。这里只断言它与 ground_calls 自洽：单次最大 ≤ 各次之和的
+    // 原始量，而 spent 是封顶后的，故不直接比 spent。
+    Expect(r.ground_calls <= 1000, "ground_calls 在合理量级（非异常循环）");
+
     const auto fit = harness.ComposeFitness(r, objective);
     Expect(fit.has_value(), "可评分的案 ComposeFitness 给出键");
     if (fit.has_value()) {

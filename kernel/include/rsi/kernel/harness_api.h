@@ -490,6 +490,20 @@ struct RunResult {
   std::size_t guidance_fallbacks = 0;
   std::size_t guidance_rejected = 0;
 
+  // --- 成本归因：graph_op 烧在「一次枚举爆炸」还是「多次廉价枚举」 ---------
+  //
+  // spent[kGraphOp] 只有总量，分不出是单次 Ground 枚举爆炸（如多跳延伸释放
+  // 了 head 的 dst 变量后再 Ground，枚举该顶点全部出边）还是模板循环把每个
+  // 模板都廉价 Ground 一遍累积而成——两者总量可以完全相同而修法相反。
+  // 这两个字段让诊断能把沉淀定位到具体形态（见 KernelRuntime::
+  // max_single_ground_graph_op 的注释）。ground_calls 是 Ground 调用总次数。
+  //
+  // ⚠ 口径：max_single_ground_graph_op 是单次 Ground 的**原始枚举规模**
+  // （expansions，账本封顶前），可超过 spent[kGraphOp]（封顶后）乃至预算上限；
+  // 「单次原始枚举 > 全案封顶扣费」正是一次枚举独自烧光预算的信号。
+  double max_single_ground_graph_op = 0.0;
+  std::size_t ground_calls = 0;
+
   bool completed = false;
   bool budget_exhausted = false;
   std::string failure_reason;  // 崩溃 / 超时 / Gate 未通过
