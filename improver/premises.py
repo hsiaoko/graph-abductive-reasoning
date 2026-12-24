@@ -397,7 +397,12 @@ def dataset_probes(cases_path, guidance_path):
                  "下一个 motif 的前提），那是 contract.md §7 列的可演化面。"
                  "recall_structural_ceiling 给出了在当前模板深度下 recall 的"
                  "加权上限——**任何改动的 recall 都不可能超过它**，"
-                 "所以拿它当目标之前先确认它有多高。",
+                 "所以拿它当目标之前先确认它有多高。"
+                 "⚠ 本条是**静态**事实（只取决于单 motif 深度与 golden 跳数）："
+                 "多跳链组装**不会**让它翻 True（多跳是把多个 motif 链起来，"
+                 "单个 motif 的派生深度不变）。所以**不要**把它当 depends_on "
+                 "前提或 expected_change 声明（声明了必被证伪）；要追踪多跳本身"
+                 "有没有效，用运行期探针 multi_hop_fired_but_recall_at_ceiling。",
         source="guidance 缓存的 ATOM 记录 + cases.tsv 的 GP_REL 记录"))
 
     return probes
@@ -975,10 +980,22 @@ def all_probes(cases_path, guidance_path, results_path=None,
                 f"扩展）+ 一个**不偷看 golden 的停止判据**（按已覆盖槽数/剩余预算/"
                 f"新证书是否引入 golden 外实体决定停在哪跳），**不是再加多跳**。")
             mh.if_false = (
-                "两种情况之一：(1) 多跳**没触发**（spent_certificate 全 =1，还没实现"
-                "多跳）——此时是否需要多跳看 template_depth_can_cover_golden_path；"
-                "(2) 多跳触发了且 recall 已**超过**单跳天花板（多跳有效，应保持，"
-                "不要再当问题修）。")
+                "holds=False 有**两种成因，必须结合 spent_certificate 与源码区分**："
+                "(1) 多跳没触发、且 src 里**没有**延伸逻辑（spent_certificate 全 =1、"
+                "源码无 hop 循环 / BindChainExtension）——还没实现多跳，要不要加看 "
+                "template_depth_can_cover_golden_path；"
+                "(2) 多跳没触发、但 src 里**已有**延伸逻辑（hop 循环 / beam 候选 / "
+                "BindChainExtension）——延伸在认证任何一跳之前就被**挡住**了。"
+                "对 (2)，去**读 src 的延伸段绑定与过滤**：典型根因是 head 的某个变量"
+                "从首跳绑定起就被钉死、延伸时没释放（例如 BindHeadFromFacts 绑了 head "
+                "的 dst，而 BindChainExtension 只重绑 src 没解锁 dst），于是再 Ground "
+                "只返回与首跳同 dst 的候选，被去重/回退过滤全部刷掉 → 候选空 → 零延伸"
+                "（外在表现正是 spent_certificate 全 =1、而 graph_op 比纯单跳略高，"
+                "因为白做了延伸 Ground）。此时**不要**把本探针或 template_depth 当 "
+                "depends_on 前提（两者都 False、声明必被证伪）；应声明那些**为真**的"
+                "静态前提（如 template_var_types_unconstrained：类型检查没刷掉候选，"
+                "故候选空是绑定/过滤所致而非真无候选），并把改动指向「释放被钉死的"
+                "延伸变量，让再 Ground 能找到新的中间实体」。")
     for p in budget_sufficiency_probes(budget_scaled_path,
                                        search_budget_graph_op):
         out[p.id] = p

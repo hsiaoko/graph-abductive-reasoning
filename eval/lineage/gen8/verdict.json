@@ -1,0 +1,122 @@
+{
+ "verdict": "reject",
+ "reason": "aggregate_not_better",
+ "is_no_op": false,
+ "parent_aggregate": {
+  "path_f1": 0.47058823529411764,
+  "entity_coverage": 0.6421570980392157,
+  "cost": 202.07843137254903,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.296078431372549,
+  "entity_coverage": 0.3986929607843137,
+  "cost": 701.6470588235294,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": -0.17451,
+  "entity_coverage": -0.243464,
+  "cost": 499.569
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 41,
+  "ties": 10,
+  "win_cases": [],
+  "loss_cases": [
+   "2",
+   "20",
+   "21",
+   "24",
+   "32",
+   "53",
+   "67",
+   "92",
+   "94",
+   "124",
+   "170",
+   "201",
+   "208",
+   "258",
+   "259",
+   "266",
+   "269",
+   "287",
+   "302",
+   "303"
+  ]
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {
+  "anchors_certified": 19,
+  "budget_exhausted": 19,
+  "certified_target_coverage": 19,
+  "chains": 19,
+  "claims": 19,
+  "entity_coverage": 19,
+  "fitness_cost": 41,
+  "fitness_entity_coverage": 19,
+  "fitness_path_f1": 19,
+  "path_f1": 19,
+  "path_precision": 19,
+  "path_recall": 19,
+  "reserve_certificate": 19,
+  "reserve_predicate_eval": 19,
+  "slot_matched": 19,
+  "slots_matched": 19,
+  "spent_certificate": 19,
+  "spent_graph_op": 41,
+  "spent_predicate_eval": 41
+ },
+ "text_fields_differing": {
+  "answer_text_len": 51
+ },
+ "substantive_fields_compared": 38,
+ "mechanism": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "multi_hop_fired_but_recall_at_ceiling",
+    "kind": "quantitative",
+    "expected": "multi_hop_cases >= 1",
+    "actual": 0,
+    "probe_holds": false,
+    "value": {
+     "multi_hop_cases": 0,
+     "single_hop_cases": 51,
+     "scorable": 51,
+     "max_spent_certificate": 1.0,
+     "mean_recall": 0.284314,
+     "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿",
+     "recall_structural_ceiling": 0.838,
+     "recall_gap_to_ceiling": 0.553686
+    },
+    "ok": false,
+    "note": ""
+   },
+   {
+    "id": "multi_hop_fired_but_recall_at_ceiling",
+    "kind": "quantitative",
+    "expected": "mean_recall >= 0.5",
+    "actual": 0.284314,
+    "probe_holds": false,
+    "value": {
+     "multi_hop_cases": 0,
+     "single_hop_cases": 51,
+     "scorable": 51,
+     "max_spent_certificate": 1.0,
+     "mean_recall": 0.284314,
+     "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿",
+     "recall_structural_ceiling": 0.838,
+     "recall_gap_to_ceiling": 0.553686
+    },
+    "ok": false,
+    "note": ""
+   }
+  ],
+  "issue_id": "release-pinned-head-dst-in-chain-extension"
+ }
+}

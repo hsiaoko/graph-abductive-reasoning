@@ -1,0 +1,206 @@
+{
+ "generation": 8,
+ "arm": "gen8",
+ "parent": "gen7",
+ "parent_note": "代码父代 gen7（被拒代）：gen8 = gen7 + 释放 BindChainExtension 里被钉死的 head.var_dst。gen7/gen8 均未入 archive，现役仍 gen5。",
+ "budget_note": "在 1500 额度下评测，与 gen4–gen7 同口径。",
+ "diagnoser": "LLM 诊断器 + 前提探针（23 条，含改进 if_false 指引后的 multi_hop_fired_but_recall_at_ceiling）",
+ "diagnosis_id": "release-pinned-head-dst-in-chain-extension",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 1,
+ "diagnosis_refutations": 0,
+ "diagnosis_note": "对 gen7 直接诊断连续 3 次被驳回（反复把静态恒 False 的 template_depth 与 gen7 上 False 的 multi_hop 当 depends_on 前提声明）。改进两条 if_false 指引后（template_depth 注明「静态、多跳不翻它、别当前提」；multi_hop 的 if_false 区分「没实现」vs「实现了但被挡住」并指向读 src 延伸段的绑定/过滤），第 4 次诊断一次命中、0 驳回，精确定位 var_dst 钉死。",
+ "diagnosis_declared_premises": [
+  "template_var_types_unconstrained",
+  "masked_fact_is_golden_hop",
+  "obs_fact_label_equals_goal",
+  "anchor_is_fact_object",
+  "all_templates_share_head",
+  "k2_all_pass",
+  "gate_c_all_pass"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "template_var_types_unconstrained",
+   "masked_fact_is_golden_hop",
+   "obs_fact_label_equals_goal",
+   "anchor_is_fact_object",
+   "all_templates_share_head",
+   "k2_all_pass",
+   "gate_c_all_pass"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "multi_hop_fired_but_recall_at_ceiling",
+   "expected": {
+    "field": "multi_hop_cases",
+    "op": ">=",
+    "value": 1
+   },
+   "why": "释放被钉死的 head->var_dst 后，延伸 Ground 能返回新的中间实体，至少部分案例会认证出第二张证书，spent_certificate 从恒 1 变为 >1。"
+  },
+  {
+   "id": "multi_hop_fired_but_recall_at_ceiling",
+   "expected": {
+    "field": "mean_recall",
+    "op": ">=",
+    "value": 0.5
+   },
+   "why": "多跳链能覆盖 3 跳 golden 路径的中间实体，mean_path_recall 应从 0.45098 抬升；上限受 recall_structural_ceiling=0.838 约束。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是 head->var_dst 的绑定值：当前实现中它在 next_motif 里恒等于 observation.facts 那条 goal 边的 dst（anchor），因此所有延伸候选的 HeadKey 都等于首跳 head_key，被 chain_head_keys 去重后 candidates 恒为空——这是可观测的（multi_hop_cases=0、spent_certificate 恒 1）。改动后该键在延伸时被释放，Ground 返回的候选 dst 取不同值（新中间实体），HeadKey 不再与首跳重复，candidates 非空，Certify 会被调用，spent_certificate 与 multi_hop_cases 随之改变。",
+ "cache_key": "gen8-fe34cbaf846e11d8",
+ "declared_version": "gen8-v1",
+ "content_hash": "fe34cbaf846e11d8",
+ "source_lines": 390,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true,
+  "compile_retries": 0
+ },
+ "code_change_vs_gen7": "仅 BindChainExtension 一处：移除旧绑定时除 var_src 外**也移除 head.var_dst**（+3 行），使延伸 Ground 能自由绑新 dst。diff 核对确认无其他改动。",
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.296078,
+  "cov": 0.398693,
+  "prec": 0.313725,
+  "rec": 0.284314,
+  "cost": 701.647,
+  "chains": 32,
+  "budget_exhausted": 19,
+  "spent_graph_op": 35413.0,
+  "spent_certificate_hist": {
+   "0.000000": 19,
+   "1.000000": 32
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "active_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 202.078,
+  "chains": 51,
+  "budget_exhausted": 0,
+  "spent_graph_op": 9919.0,
+  "spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "code_parent_evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 210.255,
+  "chains": 51,
+  "budget_exhausted": 0,
+  "spent_graph_op": 10295.0,
+  "spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "verdict_vs_active_gen5": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "delta": {
+   "path_f1": -0.17451,
+   "entity_coverage": -0.243464,
+   "cost": 499.569
+  },
+  "paired_wlt": [
+   0,
+   41,
+   10
+  ],
+  "mechanism": {
+   "checked": true,
+   "all_confirmed": false,
+   "details": [
+    {
+     "id": "multi_hop_fired_but_recall_at_ceiling",
+     "kind": "quantitative",
+     "expected": "multi_hop_cases >= 1",
+     "actual": 0,
+     "probe_holds": false,
+     "value": {
+      "multi_hop_cases": 0,
+      "single_hop_cases": 51,
+      "scorable": 51,
+      "max_spent_certificate": 1.0,
+      "mean_recall": 0.284314,
+      "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿",
+      "recall_structural_ceiling": 0.838,
+      "recall_gap_to_ceiling": 0.553686
+     },
+     "ok": false,
+     "note": ""
+    },
+    {
+     "id": "multi_hop_fired_but_recall_at_ceiling",
+     "kind": "quantitative",
+     "expected": "mean_recall >= 0.5",
+     "actual": 0.284314,
+     "probe_holds": false,
+     "value": {
+      "multi_hop_cases": 0,
+      "single_hop_cases": 51,
+      "scorable": 51,
+      "max_spent_certificate": 1.0,
+      "mean_recall": 0.284314,
+      "note": "holds 由 all_probes 用 recall_structural_ceiling 定稿",
+      "recall_structural_ceiling": 0.838,
+      "recall_gap_to_ceiling": 0.553686
+     },
+     "ok": false,
+     "note": ""
+    }
+   ],
+   "issue_id": "release-pinned-head-dst-in-chain-extension"
+  }
+ },
+ "verdict_vs_code_parent_gen7": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "delta": {
+   "path_f1": -0.17451,
+   "entity_coverage": -0.243464,
+   "cost": 491.392
+  },
+  "paired_wlt": [
+   0,
+   19,
+   32
+  ]
+ },
+ "archive_decision": "reject（现役仍 gen5）。gen8 vs gen5 与 vs gen7 **双双 reject**，且严格更差（f1 −0.1745、cov −0.2435、cost +499.6）。机制后置条件（定量）双双失败。",
+ "analysis": {
+  "verdict_summary": "reject。诊断方向完全正确（var_dst 钉死是 gen6/gen7 共享根因）、作者精确实现了修法（diff 仅 +3 行释放 var_dst）、Gate A/0 一次过。但释放 var_dst 后**多跳仍没产出性触发**（multi_hop_cases=0），反而引发灾难性回归：f1 0.4706→0.2961、recall 0.4510→0.2843、cov 0.6422→0.3987、cost 202→702。",
+  "failure_1_catastrophic": "**19 个预算耗尽案（灾难性）**：gen5 这些案 gop=9、chains=1、recall=0.447；gen8 gop=1350（预算全耗）、chains=0、recall=0、spent_certificate=0。机理：var_dst 释放后，延伸 Ground(next_motif) 枚举 prev_dst 的**全部出边**（120 万边图里高度数顶点 → 候选爆炸）→ graph_op 从 9 飙到 1350 耗尽预算；而 **Assemble 在延伸循环之后**，预算耗尽使连首跳已认证的链都 Assemble 失败 → chains=0、整条丢失。**一次失败的延伸摧毁了首跳的结果**。",
+  "failure_2_ineffective": "**32 个未耗尽案（无效）**：gop 305≈gen5 的 304、recall 0.4531≈0.45、spent_certificate=1——延伸 Ground 很便宜（这些案 prev_dst 出度低、候选少），但多跳**仍未触发**（0 案 spent_certificate>1）。即释放 var_dst 后，beam 在预算允许的案上也没认证出第二跳：候选要么空、要么被停止判据/Certify 刷掉。释放 var_dst 是多跳的**必要非充分**条件。",
+  "recall_regression_source": "全 51 案 recall 0.4510→0.2843 的回归**全部来自 19 个耗尽案**（recall 0.447→0）；32 个未耗尽案与 gen5 基本一致（0.45→0.4531）。",
+  "quantitative_postcondition_validated": "诊断这次用**定量**后置条件（multi_hop_cases≥1、mean_recall≥0.5），实测 0 与 0.284 **双双精确失败**——印证了 gen7 记下的教训：布尔后置条件会假确认（holds=False 有多成因），定量的能精确判伪。改进的探针指引不仅让诊断一次命中根因，还让它写出了可精确证伪的后置条件。",
+  "gen9_direction": "释放 var_dst 是对的，但要让多跳真正产出，gen9 需同时解决：(a) **延伸 Ground 的成本上界**——free var_dst 在高度数顶点上枚举全部出边会爆预算，需候选数上限/按度数提前截断/或为 Assemble 预留预算；(b) **先保住首跳再延伸**——把单跳链先 Assemble 进 solution（或延伸失败时回退到单跳链），别让失败的延伸摧毁首跳结果（当前 Assemble 在延伸循环之后是结构缺陷）；(c) beam 打分（VertexSeenInFacts）要真能选中 golden 中间实体，否则即便延伸成功 recall 也不升。recall 天花板 0.838 仍未破。"
+ }
+}

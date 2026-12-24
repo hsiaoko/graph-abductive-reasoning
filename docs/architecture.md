@@ -2257,6 +2257,87 @@ test_llm_author 因回灌重试 56→63）。
 
 ---
 
+### 15.21 第 8 代释放 var_dst：诊断一次命中根因、作者精确实现，却暴露「失败延伸摧毁首跳」的结构缺陷（2026-12-24）
+
+§15.20 留下确定的 gen8 修法：`BindChainExtension` 须释放被钉死的 `head.var_dst`。
+这一代先把诊断引到根因、再由作者实现，结果方向全对却**严格更差**，暴露出多跳
+组装一个更深的结构缺陷。
+
+#### 一、改进探针 if_false 指引，诊断从 3 次驳回变成一次命中
+
+直接对 gen7 跑诊断**连续 3 次被驳回**：LLM 反复把两条 False 探针当 `depends_on`
+前提声明——`template_depth_can_cover_golden_path`（静态恒 False）与
+`multi_hop_fired_but_recall_at_ceiling`（gen7 上 False，因多跳没触发）。根因是
+两条探针的 if_false 有误导：前者只说「唯一出路是多跳」却没说**它自己永远不会
+翻 True**（多跳是链多个 motif，单 motif 深度不变），后者只说「还没实现多跳」，
+覆盖不了 gen7「实现了但被挡住」的形态。
+
+改两条 if_false（纯指引文本，不改判据）：`template_depth` 注明「静态事实、多跳
+不会翻它、别当 depends_on 前提或 expected_change，要追踪多跳有效性用 multi_hop
+探针」；`multi_hop` 的 if_false 区分两种 False 成因——「src 无延伸逻辑=没实现」
+vs「src 有延伸逻辑但 spent_certificate 全 1=延伸在认证前被挡住」，并对后者指向
+「读 src 延伸段的绑定与过滤，典型根因是 head 某变量从首跳起被钉死、延伸时没
+释放」。重跑诊断**一次命中、0 驳回**：`release-pinned-head-dst-in-chain-extension`，
+精确描述「BindHeadFromFacts 绑了 var_dst、BindChainExtension 只重绑 var_src」，
+且后置条件用**定量**形式（`multi_hop_cases ≥ 1`、`mean_recall ≥ 0.5`）——正好避开
+§15.20 记的布尔假确认坑。
+
+#### 二、作者精确实现，但实测严格更差：reject
+
+LLM_author 一次编译通过，diff 核对**仅 +3 行**（`BindChainExtension` 移除旧绑定
+时除 var_src 外也移除 var_dst）。但评测（额度 1500、seed 3）：
+
+| 指标 | gen5（现役） | gen7 | gen8 |
+|---|---|---|---|
+| path_f1 | 0.4706 | 0.4706 | **0.2961** |
+| path_recall | 0.4510 | 0.4510 | **0.2843** |
+| entity_coverage | 0.6422 | 0.6422 | **0.3987** |
+| path_precision | 0.5000 | 0.5000 | 0.3137 |
+| mean cost | 202.1 | 210.3 | **701.6** |
+| spent_certificate | 全 1.0 | 全 1.0 | **{0:19, 1:32}** |
+| budget_exhausted | 0 | 0 | **19** |
+
+vs 现役 gen5 与 vs 代码父代 gen7 **双双 reject**（配对 0 胜 / 41 负 / 10 平），
+机制定量后置条件**双双精确失败**（multi_hop_cases=0 < 1、mean_recall=0.284 < 0.5）。
+**多跳仍然一次都没产出性触发**（无任何案 spent_certificate > 1）。
+
+#### 三、两个失败，暴露一个结构缺陷
+
+逐案分离两类行为：
+
+1. **19 个预算耗尽案（灾难性回归）**：gen5 这些案 `gop=9 / chains=1 / recall=0.447`，
+   gen8 变成 `gop=1350（耗尽）/ chains=0 / recall=0 / spent_certificate=0`。机理：
+   var_dst 释放后，延伸 `Ground(next_motif)` 枚举 prev_dst 的**全部出边**（120 万边
+   图里高度数顶点 → 候选爆炸）→ graph_op 从 9 飙到 1350 耗尽预算。而**当前结构里
+   `Assemble` 在延伸循环之后**——预算耗尽使连首跳已认证的链都 Assemble 失败 →
+   chains=0、整条丢失。**一次失败的延伸摧毁了首跳的结果**，这是结构缺陷，不是
+   参数问题。
+2. **32 个未耗尽案（无效）**：`gop 305≈gen5 的 304 / recall 0.4531≈0.45 /
+   spent_certificate=1`——这些案 prev_dst 出度低、延伸 Ground 便宜，但 beam 仍没
+   认证出第二跳（候选空或被停止判据/Certify 刷掉）。**释放 var_dst 是多跳的必要
+   非充分条件**。
+
+全 51 案 recall 0.4510→0.2843 的回归**全部来自那 19 个耗尽案**；32 个未耗尽案与
+gen5 基本一致。
+
+#### 四、价值与 gen9 方向
+
+这一代把「诊断→作者→评测」链路跑出了**最高质量的一次失败**：诊断一次命中已验证
+根因、作者精确实现（+3 行）、定量后置条件精确证伪、逐案分离定位到结构缺陷。
+RSI 循环没有因为「方向对 + 代码对 + 编译过」就接受它——评测与机制核对抓住它严格
+更差并 reject。
+
+gen9 要让多跳真正产出，需同时解决三件事：(a) **延伸 Ground 的成本上界**——free
+var_dst 在高度数顶点枚举全部出边会爆预算，需候选数上限 / 按度数提前截断 / 为
+Assemble 预留预算；(b) **先保住首跳再延伸**——把单跳链先 Assemble 进 solution（或
+延伸失败时回退到单跳链），别让失败的延伸摧毁首跳结果（Assemble 在延伸循环之后
+是结构缺陷）；(c) beam 打分（`VertexSeenInFacts`）要真能选中 golden 中间实体，
+否则即便延伸成功 recall 也不升。recall 天花板 0.838 仍未破，现役仍是 **gen5**。
+
+契约 pin 仍 25 项全绿、断言总数 **907**（本节只改探针 if_false 指引文本，无新断言）。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2281,11 +2362,14 @@ Solver 的绝对下限以免误判（§15.18）；**LLM_author 已落地，第 0
 第 4 代 Pareto 改进 −23.4%、**第 5 代经新增的 `spends_after_goal_achieved`
 探针一次命中、−73.7% 并追平旋钮空间最优**（§15.14–§15.18）、第 6 代攻 recall
 天花板试贪心多跳：方向对、能触发，但过度延伸 + 中间实体选错，precision 腰斩而
-recall 不动，被拒（§15.19）、**第 7 代试 beam 多跳：新探针 `multi_hop_fired_but_
+recall 不动，被拒（§15.19）、第 7 代试 beam 多跳：新探针 `multi_hop_fired_but_
 recall_at_ceiling` 解锁诊断、给 LLM_author 补编译错误回灌重试，但 head 的
-var_dst 被钉死致多跳零触发，行为退回 gen5、reject**（§15.20）。现役是 **gen5**
-（gen6/gen7 均被拒）。recall 天花板（0.838）仍未突破，gen8 修法已确定
-（BindChainExtension 须解锁 var_dst）。
+var_dst 被钉死致多跳零触发，行为退回 gen5、reject（§15.20）、**第 8 代释放
+var_dst：改进探针 if_false 指引后诊断一次命中根因、作者精确实现（+3 行），但
+延伸 Ground 在高度数顶点爆预算 + Assemble 在延伸循环之后，致 19 案连首跳链都
+丢失、recall 反降，reject**（§15.21）。现役是 **gen5**（gen6/gen7/gen8 均被拒）。
+recall 天花板（0.838）仍未突破，gen9 需：延伸 Ground 成本上界 + 先保住首跳再
+延伸 + beam 打分能选中 golden 中间实体。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，

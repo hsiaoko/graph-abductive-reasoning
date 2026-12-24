@@ -1,0 +1,25 @@
+{
+ "gen": 8,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen8/solver.cc",
+ "so_path": "/tmp/gen8/solver.so",
+ "content_hash": "fe34cbaf846e11d8",
+ "declared_version": "gen8-v1",
+ "diagnosis": "**诊断（核对后确认前提成立）：**\n1. `BindChainExtension` 只清除了 `head->var_src` 的旧绑定，`head->var_dst` 仍被 `BindHeadFromFacts` 钉在 goal 事实的 dst 上。\n2. 因此延伸 Ground 只能返回与首跳同 dst 的候选，其 `HeadKey` 与首跳相同，被 `chain_head_keys` 去重全部刷掉（或 dst 在 `chain_binding` 中触发回退过滤），`candidates` 恒空 → `break`。\n3. 外在表现与统计一致：`spent_certificate` 恒为 1、`multi_hop_cases=0`、`chains_max=1`，而 `spent_graph_op` 偏高（白做了延伸 Ground）。\n4. 修法：在 `BindChainExtension` 中同时移除 `head->var_dst` 的旧绑定，让延伸 Ground 自由绑定新的中间/终点实体。\n5. 其余（首跳绑定语义、去重、beam、停止判据、预算检查、K2 声明）一律不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen8/solver.so /tmp/gen8/solver.cc",
+ "diagnosis_path": "/tmp/diag_gen8.json",
+ "api_digest_chars": 16467,
+ "prompt_chars": 49199,
+ "cache_key": "gen8-fe34cbaf846e11d8",
+ "compile_retries": 0
+}
