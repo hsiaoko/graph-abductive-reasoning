@@ -38,6 +38,7 @@ class PluginSolver final : public SolverBase {
 using CreateFn = SolverBase* (*)();
 using DestroyFn = void (*)(SolverBase*);
 using VersionFn = const char* (*)();
+using AbiFn = unsigned (*)();
 
 }  // namespace
 
@@ -78,6 +79,38 @@ std::unique_ptr<SolverBase> DlopenSolverFactory::Create(
                   "或插件自己链了一份 Kernel——见 dlopen_solver.h 的情形 A/B/C）");
     }
     dlerror();  // 清掉残留错误，否则下面的 dlerror() 会读到旧值
+  }
+
+  // --- ABI 核对：必须在**任何虚函数调用之前** ----------------------------
+  //
+  // 插件经 vtable 调 SolverApi 的虚函数，槽位偏移在插件编译期定死。两侧用了
+  // 不同版本的 solver_api.h 时，插件会调到**错误的函数**（例如把
+  // CertifyRequest 当成 (Motif, size_t) 传给 Ground 的重载），后果是静默
+  // SIGSEGV、没有任何诊断——看起来像 Solver 推理崩了，实际是构建产物不匹配。
+  // 2026-12-24 真踩过一次，还因此误诊成「certificate.cc 的 -O2 UB」，
+  // 花了很久才用「换提交重建驱动」的对照实验定位到真正原因。
+  //
+  // 缺符号也判失败而不是放行：放行等于回到「静默段错误」，而 .so 从不入库
+  // （只入库 solver.cc），重建插件的成本是一次编译，远低于排查一次段错误。
+  const auto abi_fn = reinterpret_cast<AbiFn>(dlsym(lib_, kSolverAbiSymbol));
+  if (abi_fn == nullptr) {
+    return fail(std::string("插件未导出 ") + kSolverAbiSymbol +
+                "，无法核对 SolverApi 的 ABI 版本。新产出的 Solver 由契约样板"
+                "（dlopen_solver.h 的 kSolverExportBoilerplate）自动带上它；"
+                "本插件的源码里没有，说明它构建于 ABI 守卫之前。要重跑历史代，"
+                "请在构建时把该导出追加到源码**副本**再编译——不要改入库的 "
+                "solver.cc，那会让 content_hash 与 manifest 对不上、破坏溯源。"
+                "（放行不核对的代价是 vtable 槽位错位时的静默段错误。）");
+  }
+  const unsigned plugin_abi = abi_fn();
+  if (plugin_abi != kSolverApiAbiVersion) {
+    return fail("SolverApi ABI 版本不匹配：插件编译时是 " +
+                std::to_string(plugin_abi) + "、主程序是 " +
+                std::to_string(kSolverApiAbiVersion) +
+                "——两侧用了不同版本的 solver_api.h，vtable 槽位已错位，"
+                "继续加载会调到错误的虚函数并静默段错误。请重建" +
+                (plugin_abi < kSolverApiAbiVersion ? "插件" : "主程序（驱动）") +
+                "（哪一侧的版本号旧就重建哪一侧）。");
   }
 
   const auto create =

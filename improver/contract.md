@@ -12,7 +12,7 @@
 
 1. 一个类 `GeneratedSolver`，公开继承 `rsi::kernel::SolverBase`；
 2. 一个 `constexpr const char* kSolverVersion = "<你给这一版起的标识>";`
-3. 文件末尾三个 `extern "C"` 导出符号（照抄，不要改）：
+3. 文件末尾四个 `extern "C"` 导出符号（照抄，不要改）：
 
 ```cpp
 extern "C" rsi::kernel::SolverBase* rsi_solver_create() {
@@ -20,7 +20,15 @@ extern "C" rsi::kernel::SolverBase* rsi_solver_create() {
 }
 extern "C" void rsi_solver_destroy(rsi::kernel::SolverBase* p) { delete p; }
 extern "C" const char* rsi_solver_version() { return kSolverVersion; }
+extern "C" unsigned rsi_solver_abi() {
+  return rsi::kernel::kSolverApiAbiVersion;
+}
 ```
+
+`rsi_solver_abi` 不是可有可无的装饰：加载器会核对它与主程序的
+`kSolverApiAbiVersion`，不一致或没导出就**拒绝加载**。因为插件是经 vtable 调
+`SolverApi` 的虚函数的，两侧 `solver_api.h` 版本不同时槽位会错位，插件会调到
+**错误的函数**，后果是静默段错误、没有任何指向真因的诊断。
 
 只 include 这些头（**多一个都不行**，见 §6）：
 

@@ -2470,20 +2470,111 @@ f1 0.4706→0.4147、cost 202→630、配对 0 胜/41 负。多跳触发了、�
 结构（让 observation 含中间实体的线索），要么换一套不依赖「猜中间实体」的 recall 机制。
 现役仍是 **gen5**。
 
-#### 五、⚠ 未修的 -O2 崩溃（已知问题，需专门调试）
+#### 五、⚠ 一次误诊与它换来的守卫：不是 Kernel UB，是插件 ABI 错位（已修）
 
-gen9 是第一个真正**认证第二跳**的 Solver，触发了 `certificate.cc` 多跳 Certify/Assemble
-路径里一个 **-O2 专属、strict-aliasing 敏感的 heisenbug**：纯 -O2 驱动 SIGSEGV，而
--O0 / -O1 / ASan / UBSan / `-fno-strict-aliasing` 全部正常且结果**逐位一致**。已用
-文件级 bisect 定位到 `certificate.cc` 的 -O2 编译（该文件单独 -O0 或
-`-fno-strict-aliasing` 即不崩），但逐行读 + 三种 sanitizer 都无法 pinpoint 具体行
-（插桩一律掩盖它）。它是**预存**潜在 bug（有界 Ground 改动不碰 certificate.cc，只是
-让 gen9 够到了多跳认证），需 gdb/MSan 或最小复现专门调试。gen9 的 results.tsv 用
-**-O0 构建**评测（与 ASan 逐位一致、确定性可信）；现役 gen5 单跳、不触发此路径，
-故 -O2 生产构建对现役无影响——但**任何多跳 Solver 在 -O2 下都会崩**，这是继续多跳
-方向前必须先修的。
+gen9 在 -O2 驱动下 SIGSEGV，而 -O0 / ASan / UBSan / `-fno-strict-aliasing` 全部正常且
+结果逐位一致。当时据此写成「`certificate.cc` 多跳 Certify/Assemble 路径里的 -O2
+strict-aliasing heisenbug」，还用文件级 bisect「定位」到 certificate.cc（该文件单独 -O0
+或 `-fno-strict-aliasing` 即不崩）。**这个结论是错的**，错在 bisect 被混淆：那些对照
+构建都是**重新编译**的，而 `build/tools/run_cases` 是**陈旧的**——`solver_api.h` 改于
+04:05、驱动构建于 03:38，陈旧 27 分钟。于是「降任一文件的优化级就不崩」的真正原因是
+那些构建顺带把驱动重建了、两侧 vtable 重新匹配，与优化级别毫无关系。
 
-契约 pin 仍 25 项全绿、断言总数 **922**（kernel_runtime_test 因有界 Ground 边界 75→82）。
+**真因**：有界 Ground 把新虚函数 `Ground(motif, max_expansions)` 插在 `Ground(motif)`
+与 `Check` **之间**，`SolverApi` 的 vtable 槽位整体后移一位。插件经 vtable 调这些虚函数、
+槽位偏移在插件编译期定死；两侧 `solver_api.h` 版本不同时插件会调到**错误的函数**
+（把 `CertifyRequest` 当成 `(Motif, size_t)` 传过去），后果是**静默 SIGSEGV、零诊断**，
+看起来完全像「Solver 推理崩了」或「Kernel 有 UB」。
+
+决定性对照（用 `git worktree` 换提交重建驱动，其余全固定）：
+
+| 驱动构建自 | 插件构建自 | 结果 |
+|---|---|---|
+| `0f918cb`（加有界 Ground 之前） | 同提交头文件 | 正常 |
+| `77f822a`（成本归因） | 同提交头文件 | 正常 |
+| 陈旧 -O2（solver_api.h 已改、驱动未重建） | 当前头文件 | **SIGSEGV** |
+| 新鲜 -O2（重建后） | 当前头文件 | 正常 |
+| 新鲜 -O2 | 改动**之前**构建的旧 `.so` | **SIGSEGV** |
+
+最后一行是决定性的：同一个旧 `gen5.so` 配陈旧驱动正常（两侧都是旧 vtable）、配新驱动
+必崩（错位）。gen9 在正确重建的 -O2 驱动下跑通，且与 -O0 结果**逐位相同**
+（f1 0.414659 / recall 0.450980 / cost 630.118）——本节表格里的 gen9 数字一直是对的，
+错的只是「崩溃」那套叙述。
+
+**修法（已落地）：给插件接口加 ABI 守卫。** `solver_api.h` 里紧挨虚函数列表定义
+`kSolverApiAbiVersion`（改虚函数集合就必须 +1，版本历史随常量记录）；契约样板多导出
+`rsi_solver_abi()` 返回它；`DlopenSolverFactory::Create` 在**任何虚函数调用之前**核对，
+缺符号或不匹配都**大声拒绝**并说明该重建哪一侧。负向实测两条都拦住：旧插件 → 51 案
+`failed`、reason 指明「未导出 rsi_solver_abi…重跑历史代请在构建时把导出追加到源码
+**副本**，别改入库的 solver.cc（否则 content_hash 与 manifest 对不上、破坏溯源）」；
+伪造 abi=999 → reason 指明「插件 999、主程序 2，请重建主程序（驱动）」。**不再段错误**。
+`llm_author.py` 的 `REQUIRED_EXPORTS` 与 `contract.md` 的样板同步加上该符号，precheck
+在写盘前就拦住漏写的候选。`.so` 从不入库（只入库 `solver.cc`），故「缺符号即拒绝」
+不破坏谱系可复现性。
+
+**教训**：(1) bisect 的每个对照只能改**一个**变量——这里「降优化级」与「重新构建」被
+绑在一起，于是把构建卫生问题读成了优化级 UB，白花在 certificate.cc 上逐行找不存在的
+别名违规；(2) 跨 `.so` 的纯虚接口没有 ABI 守卫时，版本错位的失败形态是**静默段错误**，
+会把排查引向完全错误的方向；(3) 改窄腰接口的虚函数集合时**追加到末尾**比插在中间安全
+（不移动既有槽位），但有了守卫后两者都会被拦住。
+
+契约 pin 现为 **26 项**全绿、断言总数 **924**（kernel_runtime_test 因有界 Ground 边界
+75→82、llm_author 因 REQUIRED_EXPORTS 多一个符号 63→65、新增第 26 项「插件 ABI 守卫」
+3 条断言：缺符号被拒、版本不匹配被拒、版本一致正常加载）。
+
+---
+
+### 15.24 自适应过拟合测量：9 代同池选择后，留出集上的增益只比 val 少 0.035 f1（2026-12-24）
+
+谱系 9 代的每一个 accept/reject 判定都在**同一份 val 样本**上做出（`--sample 100
+--seed 3`，51 案可评分）。在这种「同一份数据被反复用于选择」的设定下，val 分数会
+系统性地被高估——这就是 adaptive overfitting。§8.1 第 6 条与 §8.3 的 S3 本来就设计了
+「test 池全程只评一次、对 proposer 不可见」，但**从未执行过**。多跳方向既然已判定为
+信息结构墙（§15.23），这一步就成了当前最该补的证据：前面报告的所有增益到底是不是真的。
+
+#### 方法
+
+把谱系起点 gen0 与现役冠军 gen5 都在**全部 555 案**上各跑一次（额度 1500、同口径、
+两侧 vtable 匹配的新鲜构建），再按 case_id 切成两个**不相交**的池：
+
+- **val**：seed 3 抽中的那 100 案（51 案可评分）——9 代选择全部基于它。
+- **test**：其余 455 案（249 案可评分）——**从未参与任何选择决策**。
+  （seed 11 只用于「报稳定性」，gen4/gen5 的记录里都明确写了不参与选择。）
+
+test 池比 val 大近 5 倍，估计更精；且它**更难**：6 个零链案、6 个预算耗尽案，
+而 val 是 0 和 0。
+
+#### 结果
+
+| | val（51 案，选择用） | test（249 案，留出） | 差 |
+|---|---|---|---|
+| gen5 path_f1 | 0.4706 | 0.4675 | −0.0031（−0.7%） |
+| gen5 path_recall | 0.4510 | 0.4391 | −0.0119 |
+| gen5 entity_coverage | 0.6422 | 0.6262 | −0.0160 |
+| gen5 path_precision | 0.5000 | 0.5100 | +0.0100 |
+| gen5 mean cost | 202.08 | **167.57** | **−34.51（留出集更便宜）** |
+| **gen0→gen5 的 f1 增益** | **+0.3804** | **+0.3456** | **−0.0348** |
+| gen5 vs gen0 配对 胜/负/平 | 49 / 2 / 0 | **233 / 10 / 6** | — |
+
+**过拟合幅度 = 0.0348 f1**（val 增益相对 test 高估约 10%），而留出集上的绝对增益
+仍有 **+0.3456**、249 案里 **233 胜 / 10 负**。结论：**9 代同池选择没有把改进做成
+对 val 的拟合**，前面各代报告的增益是真实的。gen5 的绝对分数在留出集上几乎不变
+（f1 −0.7%），cost 反而更低。
+
+顺带在留出集上**独立复验了 §15.9 的 fitness 改序**：gen0 不去重、狂吐链，
+recall 0.6017 / coverage 0.7269 都**高于** gen5，但 precision 崩到使 f1 只有 0.1219；
+gen5 反之（recall 0.4391、f1 0.4675）。这个「coverage/recall 高但 f1 低」的退化解
+在 test 池上与 val 池上形态完全一致——若主键仍是 entity_coverage，它在两个池上都会
+排第一。改序的依据不依赖于那 51 案。
+
+#### 纪律
+
+test 池**只评了这一次**。把它用于任何后续选择（挑 gen10、调旋钮、比方案）就会把它
+变成第二个 val，本节的结论也随之失效。要再做一次这样的核对，必须换一个**全新的**
+留出集（另一个 seed 的抽样，或换数据集）。
+
+完整数据、方法、复现命令与历史代重跑姿势（abi shim）见 `eval/overfitting/report.md`
+与 `eval/overfitting/summary.json`（原始 555 案 TSV 不入库，按报告里的命令可重现）。
 
 ---
 
@@ -2500,7 +2591,7 @@ gen9 是第一个真正**认证第二跳**的 Solver，触发了 `certificate.cc
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **922** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（**26** 项检查 / **924** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
@@ -2532,12 +2623,13 @@ var_dst：改进探针 if_false 指引后诊断一次命中根因、作者精确
 「中间实体选择」——beam 打分用的信号（dst 是否在 observation.facts 里）选不中 golden
 中间实体，而 observation 只含 anchor 直接事实、golden 中间实体往往不在其中，R3 又禁止
 Solver 看 golden，故没有 Solver 可见的信号能指向它。突破须改任务信息结构或换不依赖
-「猜中间实体」的 recall 机制。⚠ 另有一个**未修的 -O2 崩溃**：gen9 首次认证第二跳，
-触发 certificate.cc 多跳 Certify/Assemble 路径里一个 -O2 strict-aliasing heisenbug
-（-O0/ASan/UBSan 均正常、结果逐位一致），已 bisect 到 certificate.cc 但 sanitizer 掩盖
-无法 pinpoint，是继续多跳方向前必须先修的预存 bug（现役 gen5 单跳不触发）。
+「猜中间实体」的 recall 机制。⚠ 期间的 gen9「-O2 崩溃」一度被误诊为 certificate.cc 的
+strict-aliasing UB，真因是**插件 ABI 错位**（新虚函数插在 vtable 中间 + 驱动陈旧），
+已加 `kSolverApiAbiVersion` + `rsi_solver_abi()` 守卫修掉，误诊过程与对照实验见 §15.23 五。
+**自适应过拟合已测**（§15.24）：gen5 相对 gen0 的 f1 增益在 val（9 代选择用）+0.3804、
+在 test（249 案、从未参与任何选择）+0.3456，配对 233 胜/10 负——过拟合幅度仅 0.035 f1
+（相对高估约 10%），改进是真实的。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，
-是超出旋钮空间的方向）、诊断器/作者模型分离（当前都是 deepseek-chat）、
-自适应过拟合测量（同一 val 集上多代）。
+已证为信息结构墙）、诊断器/作者模型分离（当前都是 deepseek-chat）。

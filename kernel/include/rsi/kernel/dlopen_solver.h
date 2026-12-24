@@ -32,18 +32,25 @@
 
 namespace rsi::kernel {
 
-// 插件必须导出的三个 C 符号。
+// 插件必须导出的四个 C 符号。
 //
 // 用 C 符号而不是 C++ 修饰名：修饰名含编译器版本与 ABI 标记，
 // 换编译器就取不到符号，而演化产物必须能被不同构建环境加载。
 inline constexpr const char* kSolverCreateSymbol = "rsi_solver_create";
 inline constexpr const char* kSolverDestroySymbol = "rsi_solver_destroy";
 inline constexpr const char* kSolverVersionSymbol = "rsi_solver_version";
+// 插件编译时所依据的 SolverApi ABI 版本（见 solver_api.h 的
+// kSolverApiAbiVersion）。加载器核对它与主程序的值，不一致就拒绝加载——
+// 否则 vtable 槽位错位会让插件调到错误的虚函数，表现为**静默段错误**。
+inline constexpr const char* kSolverAbiSymbol = "rsi_solver_abi";
 
 // 生成代码时要写进 .so 的样板。放在这里而不是让 LLM 自己发明，
 // 是因为 create/destroy 必须成对：对象由插件的 operator new 分配，
 // 若在主程序里 delete，两侧 allocator 不一致时是未定义行为。
 // 提供 destroy 符号让释放回到分配它的那一侧。
+//
+// rsi_solver_abi 返回的是**编译该插件时头文件里的**版本常量，因此它与
+// 主程序的值不一致当且仅当两侧用了不同版本的 solver_api.h——这正是要抓的。
 inline constexpr const char* kSolverExportBoilerplate = R"BOILER(
 // --- 由 Improver 的契约文档固定要求，勿改 ---
 extern "C" rsi::kernel::SolverBase* rsi_solver_create() {
@@ -51,6 +58,9 @@ extern "C" rsi::kernel::SolverBase* rsi_solver_create() {
 }
 extern "C" void rsi_solver_destroy(rsi::kernel::SolverBase* p) { delete p; }
 extern "C" const char* rsi_solver_version() { return kSolverVersion; }
+extern "C" unsigned rsi_solver_abi() {
+  return rsi::kernel::kSolverApiAbiVersion;
+}
 )BOILER";
 
 class DlopenSolverFactory final : public SolverFactory {

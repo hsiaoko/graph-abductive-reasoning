@@ -1,0 +1,74 @@
+{
+ "date": "2026-12-24",
+ "budget": "graph_op/predicate_eval/certificate 各 1500（搜索 1350）",
+ "build": "两侧 vtable 匹配的新鲜 -O2 构建；历史代 solver.cc 经 abi shim 副本编译，入库源码未改",
+ "split": {
+  "val": "--sample 100 --seed 3（9 代全部选择判定都基于它）",
+  "test": "全量 555 案减去 val 的 100 案（从未参与任何选择决策）",
+  "note": "seed 11 只用于报稳定性、从不参与选择，本测量也未使用它"
+ },
+ "val": {
+  "gen0": {
+   "n": 51,
+   "path_f1": 0.090205,
+   "path_recall": 0.575163,
+   "path_precision": 0.066507,
+   "entity_coverage": 0.72549,
+   "fitness_cost": 2262.451,
+   "zero_chain_cases": 0,
+   "budget_exhausted": 37
+  },
+  "gen5": {
+   "n": 51,
+   "path_f1": 0.470588,
+   "path_recall": 0.45098,
+   "path_precision": 0.5,
+   "entity_coverage": 0.642157,
+   "fitness_cost": 202.078,
+   "zero_chain_cases": 0,
+   "budget_exhausted": 0
+  },
+  "paired_gen5_vs_gen0": {
+   "wins": 49,
+   "losses": 2,
+   "ties": 0,
+   "win_rate": 0.9608
+  }
+ },
+ "test": {
+  "gen0": {
+   "n": 249,
+   "path_f1": 0.121866,
+   "path_recall": 0.60174,
+   "path_precision": 0.087499,
+   "entity_coverage": 0.726908,
+   "fitness_cost": 1957.606,
+   "zero_chain_cases": 6,
+   "budget_exhausted": 150
+  },
+  "gen5": {
+   "n": 249,
+   "path_f1": 0.46747,
+   "path_recall": 0.43909,
+   "path_precision": 0.51004,
+   "entity_coverage": 0.626172,
+   "fitness_cost": 167.57,
+   "zero_chain_cases": 6,
+   "budget_exhausted": 6
+  },
+  "paired_gen5_vs_gen0": {
+   "wins": 233,
+   "losses": 10,
+   "ties": 6,
+   "win_rate": 0.9357
+  }
+ },
+ "conclusion": {
+  "f1_gain_val": 0.380383,
+  "f1_gain_test": 0.345604,
+  "overfit_gap_f1": 0.034779,
+  "relative_overstatement": 10.06,
+  "verdict": "9 代同池选择没有把改进做成对 val 的拟合：留出集增益 +0.3456 f1、233/249 配对胜出，val 只高估 0.0348 f1（约 9%）",
+  "discipline": "test 池只评这一次；用于任何后续选择就会变成第二个 val，本结论随之失效"
+ }
+}

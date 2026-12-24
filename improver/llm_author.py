@@ -63,6 +63,10 @@ REQUIRED_EXPORTS = [
     "rsi_solver_create",
     "rsi_solver_destroy",
     "rsi_solver_version",
+    # ABI 版本符号：加载器核对它与主程序的 kSolverApiAbiVersion，不一致或缺失
+    # 就拒绝加载。没有它，两侧 solver_api.h 版本不同时 vtable 槽位错位，
+    # 表现为**静默段错误**而无任何诊断（2026-12-24 踩过，还误诊成 Kernel UB）。
+    "rsi_solver_abi",
 ]
 REQUIRED_CLASS = "GeneratedSolver"
 
@@ -280,6 +284,9 @@ extern "C" rsi::kernel::SolverBase* rsi_solver_create() {
 }
 extern "C" void rsi_solver_destroy(rsi::kernel::SolverBase* p) { delete p; }
 extern "C" const char* rsi_solver_version() { return kSolverVersion; }
+extern "C" unsigned rsi_solver_abi() {
+  return rsi::kernel::kSolverApiAbiVersion;
+}
 '''
 
 

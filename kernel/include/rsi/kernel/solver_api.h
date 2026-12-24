@@ -313,6 +313,27 @@ class GuidanceChannel {
 // SolverApi：Solver 调 Kernel
 // ---------------------------------------------------------------------------
 
+// SolverApi 的 **ABI 版本**。每次改动下面这个类的虚函数集合——增删虚函数、
+// 改签名、改声明顺序——都**必须把本值 +1**。
+//
+// 为什么这是硬要求：插件（.so）经 vtable 调用这些虚函数，槽位偏移是在插件
+// 编译期定下的。vtable 一变，「旧插件 + 新驱动」或「新插件 + 旧驱动」就会
+// 调到**错误的函数**（把 CertifyRequest 当成 (Motif, size_t) 传过去），
+// 实测后果是**静默 SIGSEGV，没有任何诊断信息**——看起来像 Solver 推理崩了，
+// 实际是构建产物不匹配。2026-12-24 真踩过：给 Ground 加了 max_expansions
+// 重载、插在 Check 之前，导致其后所有槽位后移一位；驱动没重建，于是新插件
+// 全部段错误，而旧插件照常工作，一度被误诊成「certificate.cc 的 -O2 UB」。
+//
+// 加载器（DlopenSolverFactory::Create）会核对插件导出的 rsi_solver_abi()
+// 与本值，不一致或没导出就**大声拒绝加载**并说明该重建哪一侧。
+// 把常量放在这里而不是别处，是为了让任何编辑虚函数列表的人都看见它。
+inline constexpr unsigned kSolverApiAbiVersion = 2;
+// 版本历史：
+//   1 — 初始 SolverApi（schema/ledger/state + Ground(motif)/Check/Certify/
+//       Assemble/Invalidate/Charge/ChargeFinalization/Finalize/RequestGuidance）
+//   2 — 新增 Ground(motif, max_expansions) 有界重载（2026-12-24，§15.23），
+//       插在 Ground(motif) 之后、Check 之前 → 其后全部槽位后移一位
+
 // 纯虚接口而非具体类，是为了让 Kernel 能在测试里替换成 mock，
 // 也让 Solver 的生成代码只依赖这一个头文件（缩短编译时间，
 // 见 architecture.md §6.1 对增量编译的要求）。

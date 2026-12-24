@@ -77,7 +77,7 @@ echo "Kernel 契约 pin（$CXX $STD）"
 # --- 1. 每个头文件自包含 ---------------------------------------------------
 # 生成代码只 include 它需要的那一个头文件，因此每个头都必须能独立编译。
 echo
-echo "[1/25] 头文件自包含"
+echo "[1/26] 头文件自包含"
 for h in "$INCLUDE_DIR"/*.h; do
   name=$(basename "$h")
   if out=$($CXX $STD $WARN $INC -fsyntax-only -x c++ "$h" 2>&1); then
@@ -92,7 +92,7 @@ done
 # 证明 SolverBase / SolverApi / Metric 的签名可被外部实现，
 # 且论文度量 a_obs 能用 MatchQuery 写出来（契约可实现性）。
 echo
-echo "[2/25] 契约探针编译链接"
+echo "[2/26] 契约探针编译链接"
 if out=$($CXX $STD $WARN -Wpedantic $INC -o "$BIN" "$PROBE" 2>&1); then
   pass "编译链接"
 else
@@ -103,7 +103,7 @@ fi
 # --- 3. 探针运行期断言 ---------------------------------------------------
 # main 的退出码即断言：缺能力时走 Error 而非静默 0，且 Error 不携带数值。
 echo
-echo "[3/25] 探针运行期断言"
+echo "[3/26] 探针运行期断言"
 if [ -x "$BIN" ]; then
   if "$BIN"; then
     pass "6 条断言（退出码 0）"
@@ -118,7 +118,7 @@ fi
 # R3 要求演化空间不得看见 golden label。隔离靠「不提供」而非约定，
 # 因此这条必须机械核对：harness_api.h 在探针 include 树中出现次数须为 0。
 echo
-echo "[4/25] include 边界（R3 capability 隔离）"
+echo "[4/26] include 边界（R3 capability 隔离）"
 count=$($CXX $STD $INC -H -fsyntax-only "$PROBE" 2>&1 | grep -c "$GOLDEN_HEADER")
 if [ "$count" -eq 0 ]; then
   pass "探针 include 树中 $GOLDEN_HEADER 出现 0 次"
@@ -135,7 +135,7 @@ fi
 # ledger.h 不再依赖 harness_api.h），但检查本身要能抓住这类问题，
 # 否则下次换一个传递路径又会漏。
 echo
-echo "[5/25] solver/ include 规则（传递性）"
+echo "[5/26] solver/ include 规则（传递性）"
 if [ -d solver ]; then
   leak=0
   for f in $(find solver -name '*.cc' -o -name '*.h' | sort); do
@@ -169,7 +169,7 @@ fi
 # 每条检查配一个「只破坏这一个字段」的用例；缺了这一步，
 # 一个恒返回 false 的实现也能通过除基线外的所有断言。
 echo
-echo "[6/25] ValidateInstance 行为测试"
+echo "[6/26] ValidateInstance 行为测试"
 run_unit_test "ValidateInstance" \
   kernel/src/validate_instance.cc kernel/tests/validate_instance_test.cc
 
@@ -177,14 +177,14 @@ run_unit_test "ValidateInstance" \
 # 覆盖两条论文要求的语义：属性缺失必须与「值为 0」区分（附录 B），
 # 以及边按 (src,dst) 排序（HasEdge 二分与 MatrixGraph SetGraph 的共同前提）。
 echo
-echo "[7/25] Graph / SymbolTable 行为测试"
+echo "[7/26] Graph / SymbolTable 行为测试"
 run_unit_test "Graph" kernel/src/graph.cc kernel/tests/graph_test.cc
 
 # --- 8. 答案文本覆盖率的行为测试 ------------------------------------------
 # 堵住 K2 的一个具体洞：前四条检查只约束已注册的 claim，
 # 所以注册零条 claim 就能让它们空转通过，而 text 里可以写任何东西。
 echo
-echo "[8/25] ClaimTextCoverage 行为测试"
+echo "[8/26] ClaimTextCoverage 行为测试"
 run_unit_test "ClaimTextCoverage" \
   kernel/src/answer_coverage.cc kernel/tests/answer_coverage_test.cc
 
@@ -192,7 +192,7 @@ run_unit_test "ClaimTextCoverage" \
 # 重点覆盖「算错也不报错」的语义：属性缺失的三值处理、不可求值必须报
 # kUnevaluable 而非当成 false、否定边原子不得用于候选生成、预算截断的标记。
 echo
-echo "[9/25] CpuMatchQuery 行为测试"
+echo "[9/26] CpuMatchQuery 行为测试"
 run_unit_test "CpuMatchQuery" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/match_query_cpu.cc \
   kernel/tests/match_query_test.cc
@@ -201,7 +201,7 @@ run_unit_test "CpuMatchQuery" \
 # 覆盖那些「错了也不报错」的不变量：未登记的 application_id、叶前提不属 E_O、
 # 派生前提未 certified、Invalidate 的传递性与幂等性、sibling 保留。
 echo
-echo "[10/25] CertificateStore 行为测试"
+echo "[10/26] CertificateStore 行为测试"
 run_unit_test "CertificateStore" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/certificate.cc \
   kernel/tests/certificate_test.cc
@@ -210,14 +210,14 @@ run_unit_test "CertificateStore" \
 # 三条「错了也不报错」的性质：ε 下界（终止性前提）、钳制（remaining 不得为负，
 # 否则调度策略会把负余额当成还有很多预算）、搜索与预留预算分离。
 echo
-echo "[11/25] Ledger 行为测试"
+echo "[11/26] Ledger 行为测试"
 run_unit_test "Ledger" kernel/src/ledger.cc kernel/tests/ledger_test.cc
 
 # --- 12. KernelRuntime 端到端测试 -----------------------------------------
 # 第一个把 Graph / 枚举 / CertificateStore / Ledger / K2 串起来跑的测试。
 # 重点是 K2 的六条检查，每条都能被一个看起来正常的 Solution 单独绕过。
 echo
-echo "[12/25] KernelRuntime 端到端"
+echo "[12/26] KernelRuntime 端到端"
 run_unit_test "KernelRuntime" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -227,7 +227,7 @@ run_unit_test "KernelRuntime" \
 # 重点是格式不符时必须明确失败。二进制 IR 的危险在于宽度或端序错位不报错，
 # 只会让顶点标签与边端点全部错位，而图照样能建、匹配照样能跑，结果全是错的。
 echo
-echo "[13/25] GraphIr 读取器行为测试"
+echo "[13/26] GraphIr 读取器行为测试"
 run_unit_test "GraphIr" \
   kernel/src/graph.cc kernel/src/graph_ir.cc kernel/tests/graph_ir_test.cc
 
@@ -235,14 +235,14 @@ run_unit_test "GraphIr" \
 # TSV 特有的失败形态：一个未转义的制表符会让某行列数错位，而错位可能到很后面
 # 才表现出来。因此每条错误都必须带行号，并提示「多半是未转义的制表符」。
 echo
-echo "[14/25] CaseIr 读取器行为测试"
+echo "[14/26] CaseIr 读取器行为测试"
 run_unit_test "CaseIr" kernel/src/case_ir.cc kernel/tests/case_ir_test.cc
 
 # --- 15. K1 的行为测试 ----------------------------------------------------
 # 重点是「结构分量从认证链派生，与 answer.text 无关」这条设计决定的可执行形式，
 # 以及 CompareFitness 的严格字典序（低位不能在高位接近时翻盘）。
 echo
-echo "[15/25] K1 行为测试"
+echo "[15/26] K1 行为测试"
 run_unit_test "K1" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/certificate.cc \
   kernel/src/k1.cc kernel/tests/k1_test.cc
@@ -252,14 +252,14 @@ run_unit_test "K1" \
 # 而漂移的后果是既有基线（555 案 mean 0.1942）不可比。
 # 找不到原件时以退出码 2 结束，显示 SKIP 而不是 GREEN。
 echo
-echo "[16/25] 答案文本指标跨语言核对"
+echo "[16/26] 答案文本指标跨语言核对"
 run_python_test "answer_metrics" tools/verify_answer_metrics.py
 
 # --- 17. loader 纯函数与数据集事实 ----------------------------------------
 # 其中「槽数分布 == {3: 290, 4: 265}」是变长实体槽那条教训的可执行固化：
 # 曾按固定三槽建模，导致 265 个 3-hop 案的 node_2/node_3 全部丢失。
 echo
-echo "[17/25] loader 纯函数与数据集事实"
+echo "[17/26] loader 纯函数与数据集事实"
 run_python_test "loader" data/loaders/test_loaders.py
 
 # --- 18. Solver v0 端到端 -------------------------------------------------
@@ -267,7 +267,7 @@ run_python_test "loader" data/loaders/test_loaders.py
 # 这里经由 SolverBase::Run，因此它验证的是「一个真实 Solver 能否只靠
 # SolverApi 完成一轮推理」。v0 是手写夹具，不是演化第 0 代。
 echo
-echo "[18/25] Solver v0 端到端"
+echo "[18/26] Solver v0 端到端"
 run_unit_test "SolverV0" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -286,14 +286,14 @@ echo
 # 而预算不咬住时 entity_coverage 对链数单调不减，G1 会「保证通过」，
 # V_b 大只是因为多吐链就多覆盖。所以这里连账本消耗一起断言。
 echo
-echo "[19/25] Solver 变体族行为测试"
+echo "[19/26] Solver 变体族行为测试"
 run_unit_test "SolverVariants" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
   kernel/src/kernel_runtime.cc solver/src/policy_solver.cc \
   solver/src/variants.cc solver/tests/variants_test.cc
 
-echo "[20/25] GuidanceCache 行为测试"
+echo "[20/26] GuidanceCache 行为测试"
 run_unit_test "GuidanceCache" \
   kernel/src/graph.cc kernel/src/guidance_cache.cc \
   kernel/tests/guidance_cache_test.cc
@@ -304,7 +304,7 @@ run_unit_test "GuidanceCache" \
 # nullopt 而不是 0 分、loader 的 root 与构造时不一致。
 # 这四种情况在结果文件里都只表现为一个偏低的分数。
 echo
-echo "[21/25] Harness 行为测试"
+echo "[21/26] Harness 行为测试"
 run_unit_test "Harness" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -324,7 +324,7 @@ run_unit_test "Harness" \
 # （选择在 Python 侧、fitness 定义在 C++ 侧，漂移不会有任何一处报错）。
 # 跨语言核对的做法与 tools/verify_answer_metrics.py 对 GraphRAG 原件同构。
 echo
-echo "[22/25] 选择循环纯函数与跨语言核对"
+echo "[22/26] 选择循环纯函数与跨语言核对"
 run_python_test "select_loop" tools/test_run_select.py
 
 # --- 23. LLM_author 的三道闸门 --------------------------------------------
@@ -335,7 +335,7 @@ run_python_test "select_loop" tools/test_run_select.py
 # 调用不存在的 API、构建命令里不得含任何 Kernel 源文件（否则插件会有
 # 自己的 CertificateStore，Solver 对话的裁判与 harness 算分的裁判就不是同一个）。
 echo
-echo "[23/25] LLM_author 闸门行为测试"
+echo "[23/26] LLM_author 闸门行为测试"
 run_python_test "llm_author" improver/test_llm_author.py
 
 # --- 24. Improver 支架：诊断器与代际比较器 --------------------------------
@@ -346,11 +346,11 @@ run_python_test "llm_author" improver/test_llm_author.py
 #   判定优先级——no-op 必须压过 aggregate_not_better，两者的处置完全不同：
 #     前者要回头修诊断器，后者只是这个方向不行
 echo
-echo "[24/25] Improver 支架行为测试"
+echo "[24/26] Improver 支架行为测试"
 run_python_test "improver_support" improver/test_improver.py
 
 echo
-echo "[25/25] 端到端 driver 编译链接"
+echo "[25/26] 端到端 driver 编译链接"
 driver_bin="${TMPDIR:-/tmp}/rsi_run_cases_probe"
 if driver_out=$($CXX $STD $WARN -O2 -rdynamic $INC -o "$driver_bin" \
     kernel/src/graph.cc kernel/src/predicate.cc kernel/src/case_ir.cc \
@@ -367,6 +367,88 @@ else
   printf '%s\n' "$driver_out" | head -12 | sed 's/^/        /'
 fi
 rm -f "$driver_bin"
+
+# --- 26. 插件 ABI 守卫 ------------------------------------------------------
+# 重点是**负向**：vtable 错位时必须被大声拒绝，而不是静默段错误。
+#
+# 2026-12-24 真发生过：给 SolverApi 加了 Ground(motif, max_expansions) 重载、
+# 插在 Ground(motif) 与 Check 之间，其后所有虚函数槽位后移一位；驱动没重建，
+# 于是新插件配旧驱动（或反之）调到错误的函数 → SIGSEGV、零诊断，一度被误诊成
+# 「certificate.cc 的 -O2 strict-aliasing UB」，白花了很久逐行找不存在的别名违规。
+# 守卫把这类失败变成一条指名道姓的错误信息。
+#
+# 核对必须在任何虚函数调用之前：vtable 错位时连 identity() 都不能调，
+# 所以只能用 dlsym 取一个纯 C 符号（Identity::kernel_abi_version 字段替代不了）。
+echo
+echo "[26/26] 插件 ABI 守卫"
+abi_dir="$(mktemp -d "${TMPDIR:-/tmp}/rsi_abi_XXXXXX")"
+cat > "$abi_dir/solver_body.inc" <<'ABIINC'
+#include <memory>
+#include <string>
+#include <vector>
+#include "rsi/kernel/solver_api.h"
+namespace {
+class MinimalSolver final : public rsi::kernel::SolverBase {
+ public:
+  Identity identity() const noexcept override {
+    return Identity{"abi-probe", "abi-probe", "probe"};
+  }
+  std::vector<std::unique_ptr<rsi::kernel::Metric>> MakeMetrics() override {
+    return {};
+  }
+  rsi::kernel::Solution Run(rsi::kernel::SolverApi&,
+                            const rsi::kernel::Observation&) override {
+    return {};
+  }
+};
+}  // namespace
+extern "C" rsi::kernel::SolverBase* rsi_solver_create() { return new MinimalSolver(); }
+extern "C" void rsi_solver_destroy(rsi::kernel::SolverBase* p) { delete p; }
+extern "C" const char* rsi_solver_version() { return "abi-probe"; }
+ABIINC
+cp "$abi_dir/solver_body.inc" "$abi_dir/p1_no_abi.cc"
+cp "$abi_dir/solver_body.inc" "$abi_dir/p2_bad_abi.cc"
+echo 'extern "C" unsigned rsi_solver_abi() { return 999; }' >> "$abi_dir/p2_bad_abi.cc"
+cp "$abi_dir/solver_body.inc" "$abi_dir/p3_good_abi.cc"
+echo 'extern "C" unsigned rsi_solver_abi() { return rsi::kernel::kSolverApiAbiVersion; }' \
+  >> "$abi_dir/p3_good_abi.cc"
+
+abi_ok=1
+for p in p1_no_abi p2_bad_abi p3_good_abi; do
+  if ! $CXX $STD -O2 -fPIC -shared $INC -o "$abi_dir/$p.so" "$abi_dir/$p.cc" 2>"$abi_dir/$p.err"; then
+    fail "ABI 守卫：插件 $p 编译失败"; head -5 "$abi_dir/$p.err" | sed 's/^/        /'; abi_ok=0
+  fi
+done
+if ! $CXX $STD -O2 $INC -o "$abi_dir/probe" \
+     kernel/src/dlopen_solver.cc kernel/tests/dlopen_abi_probe.cc -ldl 2>"$abi_dir/probe.err"; then
+  fail "ABI 守卫：探针程序编译失败"; head -8 "$abi_dir/probe.err" | sed 's/^/        /'; abi_ok=0
+fi
+
+if [ "$abi_ok" -eq 1 ]; then
+  # 退出码必须是 0：拒绝要表现为一条**错误信息**，而不是崩溃。
+  # 这一条正是当初的事故形态（SIGSEGV、无信息），所以单独断言。
+  out1=$("$abi_dir/probe" "$abi_dir/p1_no_abi.so" 2>&1); rc1=$?
+  out2=$("$abi_dir/probe" "$abi_dir/p2_bad_abi.so" 2>&1); rc2=$?
+  out3=$("$abi_dir/probe" "$abi_dir/p3_good_abi.so" 2>&1); rc3=$?
+  if [ "$rc1" -eq 0 ] && printf '%s' "$out1" | grep -q "REJECTED" \
+     && printf '%s' "$out1" | grep -q "rsi_solver_abi"; then
+    pass "缺 ABI 符号的插件被拒绝并指名该符号（不是段错误）"
+  else
+    fail "缺 ABI 符号的插件未被正确拒绝（rc=$rc1）：$out1"
+  fi
+  if [ "$rc2" -eq 0 ] && printf '%s' "$out2" | grep -q "REJECTED" \
+     && printf '%s' "$out2" | grep -q "不匹配"; then
+    pass "ABI 版本不匹配的插件被拒绝并报出两侧版本号"
+  else
+    fail "ABI 版本不匹配的插件未被正确拒绝（rc=$rc2）：$out2"
+  fi
+  if [ "$rc3" -eq 0 ] && printf '%s' "$out3" | grep -q "^OK"; then
+    pass "ABI 版本一致的插件正常加载（守卫没有把合法插件也挡掉）"
+  else
+    fail "ABI 一致的插件被误拒（rc=$rc3）：$out3"
+  fi
+fi
+rm -rf "$abi_dir"
 
 echo
 rm -f "$BIN"
