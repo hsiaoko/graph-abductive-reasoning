@@ -816,12 +816,16 @@ def runtime_probes(results_path):
                     f"{mean_calls} 次）。这是单次枚举爆炸，不是多次廉价累积。结合 src "
                     f"定位是哪次 Ground：若 solver 有多跳延伸（释放 head 的 dst 变量后"
                     f"再 Ground 会枚举该顶点**全部出边**，这里一次就枚举了 ~{mean_max} "
-                    f"条），爆炸的就是**延伸 Ground**。修法：给那次 Ground 加成本上界"
-                    f"（候选数上限 / 按出度提前截断 / 为后续 Assemble 预留预算），"
-                    f"**不是**减少模板数或给首跳 Certify 加上限（首跳 Ground 廉价、"
-                    f"不是沉淀处）。还要确认延伸失败不拖垮首跳：Assemble 在延伸循环"
-                    f"之后、延伸耗尽预算会让 Assemble 被 BudgetExhausted 挡住，则首跳"
-                    f"已认证的链也一起丢（应先保住单跳链再延伸）。",
+                    f"条），爆炸的就是**延伸 Ground**。**修法：用有界 Ground**——Kernel "
+                    f"现提供 `Ground(motif, max_expansions)`，传 `max_expansions = "
+                    f"ledger().remaining(kGraphOp)`（或更小、为 Assemble 预留余量）即可把"
+                    f"这次枚举的 graph_op 扣费界定到 ≤ 剩余预算，撞上限时 "
+                    f"matching_exhaustive=false 须当部分结果处理。**不是**减少模板数或给"
+                    f"首跳 Certify 加上限（首跳 Ground 廉价、不是沉淀处；且 graph_op 在 "
+                    f"Ground 内部就扣完，Ground 返回后再封顶收集是 no-op）。还要确认延伸"
+                    f"失败不拖垮首跳：Assemble 在延伸循环之后、延伸耗尽预算会让 Assemble "
+                    f"被 BudgetExhausted 挡住、首跳已认证的链一起丢（应先保住单跳链再延伸，"
+                    f"或为 Assemble 预留预算）。",
             if_false="graph_op 沉淀**分散在多次廉价 Ground**（单次原始枚举 ≪ 预算、"
                      "ground_calls 大），是模板循环逐次累积；该修的是调用次数 / 预算"
                      "分配，不是某一次 Ground。",

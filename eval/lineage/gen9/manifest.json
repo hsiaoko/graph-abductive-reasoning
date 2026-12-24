@@ -1,0 +1,25 @@
+{
+ "gen": 9,
+ "offline": false,
+ "model": "deepseek-chat",
+ "src_path": "/tmp/gen9/solver.cc",
+ "so_path": "/tmp/gen9/solver.so",
+ "content_hash": "d793de465db395d0",
+ "declared_version": "gen9-v1",
+ "diagnosis": "诊断：多跳延伸段用的是无界 `api.Ground(next_motif)`，`BindChainExtension` 释放了 `var_dst` 后，一次 Ground 会枚举该顶点全部出边（约 100001 条），一次就把整案 1350 的 graph_op 预算烧光；由于延伸循环在 `api.Assemble(chain)` 之前，Assemble 被 BudgetExhausted 挡住，首跳已认证的链也一并丢失，于是出现 spent_certificate=0.0 的零链案。\n修复：仅把延伸段的 Ground 换成有界版本，`max_expansions = min(remaining(kGraphOp) - 预留, ...)`，撞上限（`matching_exhaustive=false`）时把结果当部分结果继续处理而非 break。\n首跳 Ground、Certify 循环、去重、Assemble 位置、beam 宽度、预算额度、K2 声明全部不动。",
+ "precheck": [],
+ "gate_a": {
+  "pass": true,
+  "detail": "include 树中 harness_api.h 出现 0 次"
+ },
+ "gate_0": {
+  "pass": true,
+  "detail": ""
+ },
+ "build_cmd": "g++-14 -std=c++20 -Wall -Wextra -O2 -fPIC -shared -I /home/zhuxk/project/agent/rsi/kernel/include -I /home/zhuxk/project/agent/rsi/solver/include -o /tmp/gen9/solver.so /tmp/gen9/solver.cc",
+ "diagnosis_path": "/tmp/diag_gen9.json",
+ "api_digest_chars": 16586,
+ "prompt_chars": 50226,
+ "cache_key": "gen9-d793de465db395d0",
+ "compile_retries": 0
+}

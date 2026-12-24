@@ -335,6 +335,31 @@ class SolverApi {
   // check.」Solver 永远只能提交候选。
   virtual GroundingResult Ground(const Motif& motif) = 0;
 
+  // 有界 Ground：把 rooted 枚举的 expansions 上限设成 max_expansions。
+  //
+  // 为什么需要它（2026-12-24，§15.22）：无界 Ground(motif) 的枚举规模取决于
+  // motif 里**自由变量**绑定顶点的度数——多跳链组装把 head 的 dst 变量释放后
+  // 再 Ground，会枚举该顶点的**全部出边**，高度数顶点上一次就能枚举 ~100000 条、
+  // 把整案 graph_op 预算（如 1350）一次烧光，且 graph_op 是在 Ground **内部**扣的，
+  // Solver 拿到返回结果时预算已耗尽，连首跳已认证的链都因后续 Assemble 被
+  // BudgetExhausted 挡住而丢失。Solver 此前**无法**在调用前界定这次 Ground 会多大
+  // （SchemaView 只有全局 edge_count、无逐顶点出度），于是多跳延伸要么不做、要么
+  // 爆预算。本重载让 Solver 把上限压到 ≤ 剩余 kGraphOp 预算，枚举到上限即停
+  // （EnumerateRootedMatches 中途 Abort，只扣实际枚举数）。
+  //
+  // 语义：
+  //   - max_expansions == 0：等价于无界 Ground(motif)，用 Kernel 默认上限
+  //     （kMaxMatchExpansionsPerMetric）。
+  //   - max_expansions > 0：实际上限取 min(max_expansions, Kernel 默认上限)——
+  //     Solver 只能**调低**上限，不能越过 Kernel 的安全天花板。
+  //   - 撞上限时返回的 GroundingResult.matching_exhaustive == false
+  //     （status kBudgetExceeded），applications 是上限内的**部分**结果；
+  //     Solver 须据此知道「这次枚举不完整」，不得把部分结果当穷尽。
+  //   - 计费仍是实际枚举的 expansions（≤ 上限），故 Solver 传 cap ≤ 剩余预算
+  //     即可保证这次 Ground 不会把预算烧穿。
+  virtual GroundingResult Ground(const Motif& motif,
+                                 std::size_t max_expansions) = 0;
+
   // 提交 objection，Kernel 用图引擎检验并裁决。
   // 论文 §6.2：Challenge Agent「neither validates objections nor decides their
   // consequences」。

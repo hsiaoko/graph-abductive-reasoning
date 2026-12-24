@@ -64,6 +64,7 @@ class GeneratedSolver final : public rsi::kernel::SolverBase {
 | `state()` | 只读的 **Kernel 拥有**的事实 | 不扣 |
 | `RequestGuidance(req)` | 取候选规则模板（LLM_reason 通道） | kModelCall |
 | `Ground(motif)` | 枚举与 θ 一致的全部合法 grounding | kGraphOp + kPredicateEval |
+| `Ground(motif, max_expansions)` | **有界**枚举：至多 `max_expansions` 次扩展即停（0=用 Kernel 默认上限）。撞上限时 `matching_exhaustive=false`、`applications` 是部分结果。graph_op 扣费 ≤ `max_expansions`，故传 `ledger().remaining(kGraphOp)` 即可保证这次 Ground 不烧穿预算 | kGraphOp + kPredicateEval |
 | `Check(objection)` | 提交反假设让 Kernel 检验 | kGraphOp / kPredicateEval |
 | `Certify(req)` | 为一个 grounding 申请证书 | kCertificate |
 | `Assemble(chain)` | 提交链让 Kernel 组装 | kPredicateEval |
@@ -232,6 +233,14 @@ text.append(claim.claim_text);
 - 攻防预算切分（Q⁺ / Q⁻ 的比例）
 - beam 宽度与质量阈值
 - 链的组装方式（单跳 / 多跳）、去重策略
+  - ⚠ **多跳延伸必须用有界 `Ground(motif, max_expansions)`**：延伸时把上一跳
+    head 的 dst 变量释放后再 Ground，会枚举该顶点的**全部出边**——高度数顶点上
+    无界 Ground 一次能枚举 ~100000 条、把整案 graph_op 预算一次烧光，且 graph_op
+    在 Ground **内部**就扣完了，等你拿到返回结果时预算已耗尽、连首跳已认证的链都
+    会因后续 `Assemble` 被 `BudgetExhausted` 挡住而丢失（实测第 8 代 19/51 案因此
+    从零链变 recall=0）。传 `max_expansions = ledger().remaining(kGraphOp)`（或更小、
+    为 `Assemble` 预留余量）即可把这次枚举的扣费界定住。撞上限时
+    `matching_exhaustive=false`，须把它当**部分结果**处理，不得当穷尽。
 - 答案合成的组织方式（但必须满足 §5 的第 6 条）
 - 内部度量的实现（经 `MakeMetrics` 注册，Kernel 索取）
 

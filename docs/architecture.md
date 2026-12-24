@@ -2408,6 +2408,85 @@ gen9 诊断对了根因但修法够不着——**全因为 Solver 无法控制�
 
 ---
 
+### 15.23 第 9 代：加了有界 Ground（§11.1 Kernel 扩展），灾难修好了、多跳终于触发，但 recall 天花板证明对多跳贪心/beam **不可达**（2026-12-24）
+
+用户批准 §15.22 末尾的 §11.1 Kernel 变更，选「加有界 Ground」。
+
+#### 一、Kernel 能力扩展：有界 Ground
+
+`SolverApi` 新增重载 `Ground(motif, max_expansions)`：把 rooted 枚举的 expansions
+上限交给 Solver（0 = 用 Kernel 默认 `kMaxMatchExpansionsPerMetric`；>0 取
+`min(cap, 默认)`，只能调低不能越过 Kernel 安全天花板）。枚举器本就支持中途
+`Abort(kBudgetExceeded)`，撞上限即停、只扣实际枚举数、`matching_exhaustive=false`。
+有一处 off-by-one 要补偿：枚举器是「`++expansions` 后查 `expansions > cap` 才 Abort」，
+撞 cap 时实际扣费 = cap+1，故内部把 cap 设成 `M−1` 让 API 契约「传 M → graph_op
+扣费 ≤ M」成立（Solver 据此传 `remaining(kGraphOp)` 就不烧穿预算）。只动有界路径，
+不碰 frozen 枚举器本身。`kernel_runtime_test` 加了边界断言（cap=0 等价无界、cap=1
+截断且 `matching_exhaustive=false`、单次扣费 ≤ cap）。
+
+#### 二、诊断一次命中、作者精确实现（还自己补了关键的 reserve）
+
+带成本归因列重诊断 gen8：**attempts=1、0 驳回**，issue
+`bound-extension-ground-max-expansions` 精确定位「延伸段无界 Ground 单次枚举
+~100001、一次烧光预算、Assemble 被 BudgetExhausted 挡住丢首跳」，并正确排除首跳
+Ground（廉价、非沉淀处）。作者产出 gen9（Gate A/0 一次过）：延伸段改用
+`api.Ground(next_motif, max_expansions)`，且**主动加了 `kAssembleReserveGraphOp=200`
+的预留**（`max_expansions = remaining(kGraphOp) − 200`）——这超出诊断字面的
+「cap=remaining」，按 contract.md「为 Assemble 预留余量」的提示补上，而它正是关键：
+cap=remaining 仍会扣光 graph_op 致 Assemble 被挡（`search_budget_exhausted` 是
+**任一分量**耗尽即真），预留 200 才保住首跳。
+
+#### 三、有界 Ground 修好了灾难，但 recall 天花板纹丝不动 → reject
+
+| 指标 | gen5（现役） | gen8 | gen9 |
+|---|---|---|---|
+| path_f1 | 0.4706 | 0.2961 | 0.4147 |
+| path_recall | 0.4510 | 0.2843 | **0.4510** |
+| path_precision | 0.5000 | 0.3137 | 0.4069 |
+| entity_coverage | 0.6422 | 0.3987 | **0.6422** |
+| mean cost | 202.1 | 701.6 | 630.1 |
+| 零链案 / 耗尽案 | 0 / 0 | 19 / 19 | **0 / 0** |
+| 多跳触发案（spent_cert>1） | 0 | 0 | **19（3 跳）** |
+
+**有界 Ground + reserve 完全修好了 gen8 的灾难性回归**：零链案 19→0、耗尽 19→0、
+coverage 恢复 0.6422、多跳**第一次真正触发**（19 案各 3 跳）。gen9 vs 代码父代
+gen8 = **accept**（f1 +0.1186、cov +0.2435、cost −71.5、19 胜/0 负）。
+
+**但 gen9 vs 现役 gen5 = reject**：recall **纹丝不动 0.4510**、precision 0.5→0.4069、
+f1 0.4706→0.4147、cost 202→630、配对 0 胜/41 负。多跳触发了、链变长了（3 跳），
+却**没盖住任何新 golden 槽**。
+
+#### 四、瓶颈转移：从「Ground 成本/绑定」到「中间实体选择」，而后者在 R3 下可能无解
+
+有界 Ground 解决了 §15.22 列的 (a) 成本上界、(b) 先保住首跳。但 (c)「beam 要能
+选中 golden 中间实体」是真正的硬骨头：beam 打分用 `VertexSeenInFacts(dst)`（dst 是否
+在 observation.facts 里），而 **observation 只含 anchor 的直接事实，golden 的中间实体
+往往不在其中**——没有任何 Solver 可见的信号指向它。于是 beam 选中的中间实体与 golden
+无关，多出的跳是非 golden 三元组（precision 掉），golden 的中间槽仍没盖住（recall 不升）。
+
+**结论**：recall 结构天花板（0.838）经 gen6/7/8/9 四代 + 有界 Ground 能力扩展后仍未
+突破，且证据指向它在当前信息结构下**对多跳贪心/beam 不可达**——要选中 golden 中间
+实体需要 observation 之外的信息，而 R3 禁止 Solver 看 golden。突破它要么改任务的信息
+结构（让 observation 含中间实体的线索），要么换一套不依赖「猜中间实体」的 recall 机制。
+现役仍是 **gen5**。
+
+#### 五、⚠ 未修的 -O2 崩溃（已知问题，需专门调试）
+
+gen9 是第一个真正**认证第二跳**的 Solver，触发了 `certificate.cc` 多跳 Certify/Assemble
+路径里一个 **-O2 专属、strict-aliasing 敏感的 heisenbug**：纯 -O2 驱动 SIGSEGV，而
+-O0 / -O1 / ASan / UBSan / `-fno-strict-aliasing` 全部正常且结果**逐位一致**。已用
+文件级 bisect 定位到 `certificate.cc` 的 -O2 编译（该文件单独 -O0 或
+`-fno-strict-aliasing` 即不崩），但逐行读 + 三种 sanitizer 都无法 pinpoint 具体行
+（插桩一律掩盖它）。它是**预存**潜在 bug（有界 Ground 改动不碰 certificate.cc，只是
+让 gen9 够到了多跳认证），需 gdb/MSan 或最小复现专门调试。gen9 的 results.tsv 用
+**-O0 构建**评测（与 ASan 逐位一致、确定性可信）；现役 gen5 单跳、不触发此路径，
+故 -O2 生产构建对现役无影响——但**任何多跳 Solver 在 -O2 下都会崩**，这是继续多跳
+方向前必须先修的。
+
+契约 pin 仍 25 项全绿、断言总数 **922**（kernel_runtime_test 因有界 Ground 边界 75→82）。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2421,7 +2500,7 @@ gen9 诊断对了根因但修法够不着——**全因为 Solver 无法控制�
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **915** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（25 项检查 / **922** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
@@ -2443,10 +2522,20 @@ var_dst：改进探针 if_false 指引后诊断一次命中根因、作者精确
 经核实**机制无效**（graph_op 在 Ground 内部、Solver 拿到 applications 之前就扣完了）；
 真正的修法（按出度跳过/有界 Ground）撞上 **Kernel 能力缺口**——SchemaView 只有
 全局 edge_count、无逐顶点出度、Ground 无有界变体，Solver 无法界定单次枚举规模
-（§15.22）。现役是 **gen5**（gen6/gen7/gen8 均被拒）。
-**recall 天花板（0.838）在当前架构下不可破**：突破它须给 frozen Kernel 加「有界
-Ground」或「逐顶点出度暴露」（§11.1 人工审计变更），这是待人决定的岔口；
-Solver 侧最多把 gen8 修回 gen5 水平（先保住首跳），不能让多跳产出。
+（§15.22）。用户批准 §11.1 变更、加了**有界 Ground**（`Ground(motif, max_expansions)`）
+后，**第 9 代**诊断一次命中、作者精确实现（有界 Ground + 为 Assemble 预留 200），
+**修好了 gen8 的灾难性回归**（零链 19→0、耗尽 19→0、coverage 恢复、多跳第一次真正
+触发 19 案×3 跳），gen9 vs gen8 = accept；**但 recall 仍纹丝不动 0.4510**、f1 0.4147
+< gen5 0.4706，gen9 vs 现役 gen5 = **reject**（§15.23）。现役是 **gen5**
+（gen6/gen7/gen8/gen9 均被拒）。
+**recall 天花板（0.838）对多跳贪心/beam 不可达**：瓶颈已从「Ground 成本/绑定」转移到
+「中间实体选择」——beam 打分用的信号（dst 是否在 observation.facts 里）选不中 golden
+中间实体，而 observation 只含 anchor 直接事实、golden 中间实体往往不在其中，R3 又禁止
+Solver 看 golden，故没有 Solver 可见的信号能指向它。突破须改任务信息结构或换不依赖
+「猜中间实体」的 recall 机制。⚠ 另有一个**未修的 -O2 崩溃**：gen9 首次认证第二跳，
+触发 certificate.cc 多跳 Certify/Assemble 路径里一个 -O2 strict-aliasing heisenbug
+（-O0/ASan/UBSan 均正常、结果逐位一致），已 bisect 到 certificate.cc 但 sanitizer 掩盖
+无法 pinpoint，是继续多跳方向前必须先修的预存 bug（现役 gen5 单跳不触发）。
 尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
 （唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
 kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，

@@ -1,0 +1,226 @@
+{
+ "generation": 9,
+ "arm": "gen9",
+ "parent": "gen8",
+ "parent_note": "代码父代 gen8（被拒）：gen9 = gen8 + 把延伸段无界 Ground 换成有界 Ground(motif, max_expansions) 并为 Assemble 预留 200 graph_op。gen8/gen9 均未入 archive，现役仍 gen5。",
+ "budget_note": "在 1500 额度下评测，与 gen4–gen8 同口径。",
+ "kernel_capability_added": "本代前先给 frozen Kernel 加了**有界 Ground**（§11.1 人工审计变更，用户批准）：SolverApi 新增 Ground(motif, max_expansions) 重载，把 rooted 枚举的 expansions 上限交给 Solver（0=用 Kernel 默认；>0 取 min(cap, 默认)，只能调低）。撞上限即提前 Abort、matching_exhaustive=false、只扣实际枚举数。这是 §15.22 定位的 Kernel 能力缺口——此前 Solver 无法界定单次 Ground 的枚举规模，多跳延伸在高度数顶点必然爆预算。",
+ "diagnoser": "LLM 诊断器 + 前提探针（24 条，含成本归因探针 ground_op_sink_is_single_enumeration）",
+ "diagnosis_id": "bound-extension-ground-max-expansions",
+ "diagnosis_source": "llm:deepseek-chat",
+ "diagnosis_attempts": 1,
+ "diagnosis_refutations": 0,
+ "diagnosis_note": "带上成本归因列后诊断一次命中（attempts=1、0 驳回）：精确定位延伸 Ground 单次枚举 ~100001 一次烧光预算、Assemble 被挡丢首跳，并正确排除首跳 Ground（廉价、非沉淀处）。提议用有界 Ground + remaining(kGraphOp)。",
+ "diagnosis_declared_premises": [
+  "ground_op_sink_is_single_enumeration",
+  "zero_chain_cases_exhaust_budget",
+  "budget_binds",
+  "has_zero_chain_cases",
+  "template_var_types_unconstrained",
+  "k2_all_pass",
+  "gate_c_all_pass"
+ ],
+ "diagnosis_premise_check": {
+  "declared": [
+   "ground_op_sink_is_single_enumeration",
+   "zero_chain_cases_exhaust_budget",
+   "budget_binds",
+   "has_zero_chain_cases",
+   "template_var_types_unconstrained",
+   "k2_all_pass",
+   "gate_c_all_pass"
+  ],
+  "refuted": [],
+  "unknown_ids": [],
+  "non_boolean": [],
+  "verdict": "pass"
+ },
+ "diagnosis_expected_changes": [
+  {
+   "id": "zero_chain_cases_exhaust_budget",
+   "expected": {
+    "field": "of_which_exhausted",
+    "op": "<=",
+    "value": 10
+   },
+   "why": "给延伸 Ground 传 max_expansions=remaining(kGraphOp) 后，单次枚举不再能独自烧光整案预算，耗尽案数应从 19 降到 10 以下。"
+  },
+  {
+   "id": "ground_op_sink_is_single_enumeration",
+   "expected": {
+    "field": "mean_single_ground_enumeration_raw",
+    "op": "<=",
+    "value": 10000
+   },
+   "why": "有界 Ground 撞上限即返回部分结果，原始枚举规模被截断到剩余预算量级，不再出现 100001 的单次爆炸。"
+  },
+  {
+   "id": "has_zero_chain_cases",
+   "expected": {
+    "field": "zero_chain_cases",
+    "op": "<=",
+    "value": 10
+   },
+   "why": "延伸不再耗尽预算后 Assemble 能拿到首跳证书，部分零链案应转为 1 条链。"
+  }
+ ],
+ "diagnosis_non_no_op_argument": "区分键是「本次 Ground 的原始枚举规模」与「剩余 kGraphOp 预算」的比值：在 19 个耗尽案上该比值均值 74.07（100001 vs 1350），而在非耗尽案上单次枚举远小于剩余预算（ground_calls 均值 2.05、predicate_eval 均值 3.05 说明首跳 Ground 廉价）。因此 `max_expansions = ledger().remaining(kGraphOp)` 对耗尽案会真实截断枚举（matching_exhaustive=false），对非耗尽案不触发截断——不是恒定键上的稳定排序 no-op。可观测差异：spent_graph_op 不再恰好等于 1350.0 的封顶值、spent_certificate 从 0.0 变为 >0、chains 直方图从 {0:19,1:32} 变化。",
+ "cache_key": "gen9-d793de465db395d0",
+ "declared_version": "gen9-v1",
+ "content_hash": "d793de465db395d0",
+ "source_lines": 412,
+ "gates": {
+  "precheck": [],
+  "A": true,
+  "0": true,
+  "compile_retries": 0
+ },
+ "code_change_vs_gen8": "延伸段：无界 api.Ground(next_motif) → 有界 api.Ground(next_motif, max_expansions)，其中 max_expansions = remaining(kGraphOp) − kAssembleReserveGraphOp(200)；余量 <1 则停延伸；撞上限当部分结果继续（不 break）。作者**主动加了 200 的 Assemble 预留**（超出诊断字面的 cap=remaining，按 contract.md「为 Assemble 预留余量」的提示）——这正是关键：cap=remaining 仍会扣光 graph_op 致 Assemble 被挡，预留 200 才保住首跳。首跳 Ground 保持无界（廉价）。",
+ "evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.414659,
+  "cov": 0.642157,
+  "prec": 0.406863,
+  "rec": 0.45098,
+  "cost": 630.118,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 0,
+  "spent_graph_op": 31613.0,
+  "spent_certificate_hist": {
+   "1.000000": 32,
+   "3.000000": 19
+  },
+  "multi_hop_cases": 19,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "active_evaluation_at_same_budget": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.470588,
+  "cov": 0.642157,
+  "prec": 0.5,
+  "rec": 0.45098,
+  "cost": 202.078,
+  "chains": 51,
+  "zero_chain_cases": 0,
+  "budget_exhausted": 0,
+  "spent_graph_op": 9919.0,
+  "spent_certificate_hist": {
+   "1.000000": 51
+  },
+  "multi_hop_cases": 0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "code_parent_evaluation": {
+  "scorable": 51,
+  "k2_pass": 51,
+  "gate_c_pass": 51,
+  "f1": 0.296078,
+  "cov": 0.398693,
+  "prec": 0.313725,
+  "rec": 0.284314,
+  "cost": 701.647,
+  "chains": 32,
+  "zero_chain_cases": 19,
+  "budget_exhausted": 19,
+  "spent_graph_op": 35413.0,
+  "spent_certificate_hist": {
+   "0.000000": 19,
+   "1.000000": 32
+  },
+  "multi_hop_cases": 0,
+  "sample": "n=100 seed=3（val 口径）",
+  "budget": "各 1500（搜索 1350）"
+ },
+ "verdict_vs_active_gen5": {
+  "verdict": "reject",
+  "reason": "aggregate_not_better",
+  "delta": {
+   "path_f1": -0.055929,
+   "entity_coverage": 0.0,
+   "cost": 428.039
+  },
+  "paired_wlt": [
+   0,
+   41,
+   10
+  ],
+  "mechanism": {
+   "checked": true,
+   "all_confirmed": false,
+   "details": [
+    {
+     "id": "zero_chain_cases_exhaust_budget",
+     "kind": "quantitative",
+     "expected": "of_which_exhausted <= 10",
+     "actual": 0,
+     "probe_holds": true,
+     "value": {
+      "zero_chain_cases": 0,
+      "of_which_exhausted": 0,
+      "exhausted_mean_spent_graph_op": 0.0,
+      "exhausted_mean_spent_predicate_eval": 0.0,
+      "exhausted_mean_spent_certificate": 0.0,
+      "budget_sink_component": "n/a（无零链耗尽案）"
+     },
+     "ok": true,
+     "note": ""
+    },
+    {
+     "id": "ground_op_sink_is_single_enumeration",
+     "kind": "quantitative",
+     "expected": "mean_single_ground_enumeration_raw <= 10000",
+     "actual": null,
+     "probe_holds": null,
+     "value": {
+      "note": "结果文件缺 max_single_ground_graph_op / ground_calls 列，无从判定（需用含成本归因列的 driver 重跑）"
+     },
+     "ok": false,
+     "note": "探针 ground_op_sink_is_single_enumeration 的 value 里没有字段 mean_single_ground_enumeration_raw"
+    },
+    {
+     "id": "has_zero_chain_cases",
+     "kind": "quantitative",
+     "expected": "zero_chain_cases <= 10",
+     "actual": 0,
+     "probe_holds": false,
+     "value": {
+      "zero_chain_cases": 0,
+      "scorable": 51,
+      "fraction": 0.0
+     },
+     "ok": true,
+     "note": ""
+    }
+   ],
+   "issue_id": "bound-extension-ground-max-expansions"
+  }
+ },
+ "verdict_vs_code_parent_gen8": {
+  "verdict": "accept",
+  "reason": "fitness_better",
+  "delta": {
+   "path_f1": 0.118581,
+   "entity_coverage": 0.243464,
+   "cost": -71.529
+  },
+  "paired_wlt": [
+   19,
+   0,
+   32
+  ]
+ },
+ "archive_decision": "reject（现役仍 gen5）。gen9 vs gen5：f1 0.4706→0.4147、cost 202→630、配对 0 胜/41 负 → aggregate_not_better。gen9 vs gen8：accept（f1 +0.1186、cov +0.2435、cost −71.5、19 胜/0 负）——gen9 修好了 gen8 的灾难性回归，但 gen8 本就被拒，胜过它不入 archive。",
+ "analysis": {
+  "bounded_ground_fixed_the_catastrophe": "有界 Ground + 200 预留**完全修好了 gen8 的灾难性回归**：零链案 19→0、budget_exhausted 19→0、entity_coverage 0.3987→0.6422（恢复 gen5 水平）、多跳**真正触发**（19 案 spent_certificate=3，即 3 跳链；gen6/7/8 从未产出性触发过）。这是 5 代多跳尝试里第一次让延伸既不被钉死、也不爆预算、还不丢首跳。",
+  "but_recall_still_flat": "**但 recall 纹丝不动**（0.4510，与 gen5/gen6/gen7/gen8 逐位相同），precision 0.5→0.4069、f1 0.4706→0.4147。多跳触发了、链变长了（3 跳），却没盖住任何新 golden 槽——瓶颈从「Ground 成本/绑定」**移到了「中间实体选择」**：beam 打分用的 VertexSeenInFacts(dst)（dst 是否在 observation.facts 里）选不中 golden 的中间实体，多出的跳是非 golden 三元组，于是 precision 掉、recall 不升。这印证 §15.22 标的 gen9 方向 (c)：有界 Ground 解决了 (a)(b)，但 (c)「beam 要能选中 golden 中间实体」是真正的硬骨头，而它**在不偷看 golden 的前提下可能根本无解**——observation 只含 anchor 的直接事实，golden 的中间实体往往不在其中，没有任何 Solver 可见的信号能指向它。",
+  "recall_ceiling_conclusion": "recall 结构天花板 0.838 经 gen6/7/8/9 四代 + 有界 Ground 能力扩展后**仍未突破**，且证据指向它在当前信息结构下**对多跳贪心/beam 不可达**：要选中 golden 中间实体需要 observation 之外的信息，而 R3 禁止 Solver 看 golden。现役仍是 gen5（f1 0.4706、recall 0.4510、旋钮空间最优）。",
+  "o2_crash_known_issue": "⚠ **未修的 -O2 崩溃（已知问题）**：gen9 是第一个真正认证第二跳的 Solver，触发了 certificate.cc 多跳 Certify/Assemble 路径里一个**-O2 专属、strict-aliasing 敏感的 heisenbug**——纯 -O2 驱动 SIGSEGV，而 -O0/-O1/ASan/UBSan/-fno-strict-aliasing 全部正常且结果逐位一致。已用文件级 bisect 定位到 certificate.cc 的 -O2 编译（该文件单独 -O0 或 -fno-strict-aliasing 即不崩），但逐行读 + 三种 sanitizer 都无法 pinpoint 具体行（sanitizer 插桩一律掩盖它）。它是**预存**的潜在 bug（有界 Ground 改动不碰 certificate.cc，只是让 gen9 够到了多跳认证），需要 gdb/MSan 或最小复现专门调试。本代 results.tsv 用 **-O0 构建**评测（与 ASan 逐位一致、确定性可信）；现役 gen5 是单跳、不触发此路径，故 -O2 生产构建对现役无影响。"
+ }
+}

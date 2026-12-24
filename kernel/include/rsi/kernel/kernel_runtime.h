@@ -62,6 +62,7 @@ class KernelRuntime final : public SolverApi {
   const StateView& state() const noexcept override;
 
   GroundingResult Ground(const Motif& motif) override;
+  GroundingResult Ground(const Motif& motif, std::size_t max_expansions) override;
   CheckResult Check(const Objection& objection) override;
   CertifyResult Certify(const CertifyRequest& request) override;
   AssembleResult Assemble(const Chain& chain) override;

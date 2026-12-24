@@ -182,6 +182,49 @@ int main() {
   }
   Expect(rt.state().ground_calls() == 3, "ground_calls 由 Kernel 计数");
 
+  // --- 有界 Ground（§15.22）：cap 让枚举提前停、单次扣费有界 ----------------
+  //
+  // 用独立的干净 runtime，避免污染上面 rt 的 ground_calls 计数。这条能力是
+  // 多跳延伸不爆预算的前提：Solver 把 cap 压到 ≤ 剩余 kGraphOp 预算，枚举到
+  // 上限即 Abort，graph_op 扣费就不会烧穿预算（无界 Ground 在高度数顶点上
+  // 一次能枚举 ~100000、把整案预算一次烧光，见 §15.21/§15.22）。
+  {
+    k::Ledger lg_full(w.MakeBudget());
+    k::CertificateStore st_full(w.graph, w.masked, w.graph.graph_version());
+    auto d_full = deps;
+    d_full.ledger = &lg_full;
+    d_full.certificates = &st_full;
+    k::KernelRuntime rt_full(d_full);
+
+    const auto gfull = rt_full.Ground(motif);   // 无界
+    Expect(gfull.ok && gfull.matching_exhaustive &&
+               gfull.applications.size() == 2,
+           "前提：无界 Ground 穷尽、2 应用");
+    const double full_exp = rt_full.max_single_ground_graph_op();
+    Expect(full_exp >= 2.0,
+           "完整枚举的 expansions ≥ 2（夹具足够大到能测截断）");
+
+    const auto g0 = rt_full.Ground(motif, /*max_expansions=*/0);
+    Expect(g0.ok && g0.matching_exhaustive && g0.applications.size() == 2,
+           "Ground(motif, 0) 等价无界（cap=0 = 用 Kernel 默认上限）");
+
+    // cap=1 < 完整枚举所需 → 提前停、不穷尽、单次扣费 ≤ cap。
+    k::Ledger lg_cap(w.MakeBudget());
+    k::CertificateStore st_cap(w.graph, w.masked, w.graph.graph_version());
+    auto d_cap = deps;
+    d_cap.ledger = &lg_cap;
+    d_cap.certificates = &st_cap;
+    k::KernelRuntime rt_cap(d_cap);
+    const auto gc = rt_cap.Ground(motif, /*max_expansions=*/1);
+    Expect(gc.ok, "有界 Ground 仍 ok（截断不是错误，是部分结果）");
+    Expect(!gc.matching_exhaustive,
+           "cap=1 < 完整枚举 → matching_exhaustive=false（Solver 须知道不完整）");
+    Expect(rt_cap.max_single_ground_graph_op() <= 1.0,
+           "有界 Ground 单次枚举 ≤ cap=1（扣费有界 → 不会烧穿预算）");
+    Expect(gc.applications.size() <= gfull.applications.size(),
+           "有界结果的应用数不超过无界版");
+  }
+
   // --- Certify -----------------------------------------------------------
   k::CertificateRef cert;
   {

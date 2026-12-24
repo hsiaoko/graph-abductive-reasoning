@@ -169,6 +169,12 @@ bool BudgetExhausted(const Ledger* ledger, std::string* reason) {
 }  // namespace
 
 GroundingResult KernelRuntime::Ground(const Motif& motif) {
+  // 无界版委托给有界版，cap=0 表示用 Kernel 默认上限。
+  return Ground(motif, /*max_expansions=*/0);
+}
+
+GroundingResult KernelRuntime::Ground(const Motif& motif,
+                                      std::size_t max_expansions) {
   WallGuard wall(this, KernelPhase::kGround, false);
   GroundingResult out;
   ++ground_calls_;
@@ -196,9 +202,25 @@ GroundingResult KernelRuntime::Ground(const Motif& motif) {
     return fail("motif 未绑定根变量；Ground 需要一个 rooted motif");
   }
 
+  // 有界 Ground：Solver 可把枚举上限压到 ≤ 剩余 kGraphOp 预算，枚举到上限即停
+  // （EnumerateRootedMatches 中途 Abort、只扣实际枚举数）。cap=0 用 Kernel 默认；
+  // cap>0 时只能调低、不能越过 Kernel 安全天花板。
+  //
+  // off-by-one 补偿：枚举器是「++expansions 后查 expansions > cap 才 Abort」，
+  // 故撞 cap 时实际扣费 = cap+1（多做一次扩展才检测到超限）。要让 API 契约
+  // 「传 M → graph_op 扣费 ≤ M」成立（Solver 据此传 M = 剩余预算就不会烧穿），
+  // 这里把内部 cap 设成 M−1，扣费即 (M−1)+1 = M。只动有界路径，不碰 frozen
+  // 枚举器本身（无界 Ground 与 metric 路径的既有 cap 语义不变）。
+  MatchOptions opts = deps_.match_options;
+  if (max_expansions > 0) {
+    const std::size_t internal_cap = max_expansions - 1;
+    if (internal_cap < opts.max_expansions) {
+      opts.max_expansions = internal_cap;
+    }
+  }
   const EnumerationResult enumerated =
       EnumerateRootedMatches(*deps_.graph, pattern, motif.theta, *root,
-                             deps_.match_options, /*collect=*/true);
+                             opts, /*collect=*/true);
 
   out.matching_exhaustive = (enumerated.status == MatchStatus::kComplete);
   if (enumerated.status == MatchStatus::kUnevaluable) {

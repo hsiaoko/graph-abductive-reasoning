@@ -1,0 +1,117 @@
+{
+ "verdict": "reject",
+ "reason": "aggregate_not_better",
+ "is_no_op": false,
+ "parent_aggregate": {
+  "path_f1": 0.47058823529411764,
+  "entity_coverage": 0.6421570980392157,
+  "cost": 202.07843137254903,
+  "n": 51
+ },
+ "child_aggregate": {
+  "path_f1": 0.41465907843137256,
+  "entity_coverage": 0.6421570980392157,
+  "cost": 630.1176470588235,
+  "n": 51
+ },
+ "delta": {
+  "path_f1": -0.055929,
+  "entity_coverage": 0.0,
+  "cost": 428.039
+ },
+ "paired": {
+  "n": 51,
+  "wins": 0,
+  "losses": 41,
+  "ties": 10,
+  "win_cases": [],
+  "loss_cases": [
+   "2",
+   "20",
+   "21",
+   "24",
+   "32",
+   "53",
+   "67",
+   "92",
+   "94",
+   "124",
+   "170",
+   "201",
+   "208",
+   "258",
+   "259",
+   "266",
+   "269",
+   "287",
+   "302",
+   "303"
+  ]
+ },
+ "common_cases": 100,
+ "substantive_fields_differing": {
+  "fitness_cost": 41,
+  "fitness_path_f1": 19,
+  "path_f1": 19,
+  "path_precision": 19,
+  "reserve_certificate": 19,
+  "reserve_predicate_eval": 19,
+  "spent_certificate": 19,
+  "spent_graph_op": 41,
+  "spent_predicate_eval": 41
+ },
+ "text_fields_differing": {
+  "answer_text_len": 51
+ },
+ "substantive_fields_compared": 38,
+ "mechanism": {
+  "checked": true,
+  "all_confirmed": false,
+  "details": [
+   {
+    "id": "zero_chain_cases_exhaust_budget",
+    "kind": "quantitative",
+    "expected": "of_which_exhausted <= 10",
+    "actual": 0,
+    "probe_holds": true,
+    "value": {
+     "zero_chain_cases": 0,
+     "of_which_exhausted": 0,
+     "exhausted_mean_spent_graph_op": 0.0,
+     "exhausted_mean_spent_predicate_eval": 0.0,
+     "exhausted_mean_spent_certificate": 0.0,
+     "budget_sink_component": "n/a（无零链耗尽案）"
+    },
+    "ok": true,
+    "note": ""
+   },
+   {
+    "id": "ground_op_sink_is_single_enumeration",
+    "kind": "quantitative",
+    "expected": "mean_single_ground_enumeration_raw <= 10000",
+    "actual": null,
+    "probe_holds": null,
+    "value": {
+     "note": "结果文件缺 max_single_ground_graph_op / ground_calls 列，无从判定（需用含成本归因列的 driver 重跑）"
+    },
+    "ok": false,
+    "note": "探针 ground_op_sink_is_single_enumeration 的 value 里没有字段 mean_single_ground_enumeration_raw"
+   },
+   {
+    "id": "has_zero_chain_cases",
+    "kind": "quantitative",
+    "expected": "zero_chain_cases <= 10",
+    "actual": 0,
+    "probe_holds": false,
+    "value": {
+     "zero_chain_cases": 0,
+     "scorable": 51,
+     "fraction": 0.0
+    },
+    "ok": true,
+    "note": ""
+   }
+  ],
+  "issue_id": "bound-extension-ground-max-expansions"
+ }
+}
