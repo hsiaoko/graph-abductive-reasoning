@@ -2631,6 +2631,121 @@ LLM 原始输出，与臂 B 编译失败的源码留证）。
 
 ---
 
+### 15.26 合成 gMark 工作负载落地：内部度量轴缺的不只是数据，而是四层（2026-12-25）
+
+§9 后果二说「内部质量机制在 FinReflectKG 上空转」，这一节把它做实并补上数据层。
+
+#### 一、空转的确切证据
+
+`data/loaders/finreflectkg.py` 把 `controls_visible = controls_test = []` **写死**
+（并有注释说明这是该数据集的既成事实），`data/finreflectkg/cases.tsv` 里
+**一条 `CTRL_VIS` 记录都没有**。于是 `d_ctrl` 恒 unknown → `Q_s` 恒 unknown →
+`ValidateInstance` 拒绝「`use_quality` 为真且 `controls_visible` 为空」→
+`DefaultObjective()` 只能把 `use_quality` 设成 false。**9 代演化里内部度量轴一次
+都没被算过**，Improver 改质量机制时拿不到任何内部反馈，只能靠 555 案的粗粒度
+总分间接猜（§9 后果二预言的正是这个）。
+
+#### 二、落地了什么
+
+`data/loaders/synthetic_gmark.py`（生成器 + `InstanceLoader` 衍生类，注册名
+`synthetic-gmark`）、`tools/build_synthetic_gmark.py`（构建入口）、
+`data/synthetic/config.json`（**Instance 声明**：人写、入库，Improver 与 Solver
+都不可写——它决定 plant 哪些规则、什么算 validated 对照、难度多大，等价于考卷）。
+产出 `data/synthetic/`：图 IR、`cases.tsv`（**CTRL_VIS 2880 / CTRL_TEST 2880**）、
+`guidance.tsv`（12 个 planted GAR 模板）、`summary.json`、`exclusions.json`。
+
+**不是 gMark 的复刻**（用户选定）：gMark（Bagan et al., TKDE 2017）完整复刻是
+研究级工作量，本项目只需要其子集——schema 驱动 + 可控度数分布 + 可 plant 规则与
+对照。论文 Table 2 里合成图那行规模全是 `XX` 占位符，故数值由 config.json 显式
+声明，改它须走 §11.1 且所有既有基线重测（跨配置分数不可比）。
+
+论文规格逐条对应：只 plant **statistical** GARs（本项目 Σ_tr = ∅，§9）；
+「execute them」= 按 plant 时选定的顶点链直接读出 reference chain（链是构造出来的，
+真值已知，不需要跑 chase）；gap = 掩掉 reference 依赖的叶事实但**保留一条不依赖它
+的替代链**（于是仍可解、只是必须换路）；non-derivable = 掩掉所有链的叶事实，
+照生成照落盘、用 stratum 标出，但**不进可评分集**并写明理由——当前没有「正确弃答」
+的评分语义，伪造一个分数比不算更糟。六类候选 (a)–(f) 与 `kControl`/`kRival`
+留到第二批。
+
+两个刻意的设计选择：**`hub_exponent = 1.6` 而非 0**——hub 是真实图的特征，也正是
+第 8 代延伸 Ground 爆预算的成因（单顶点 10 万条出边），没有 hub 的合成图会把那类
+失败模式整个藏起来，「在合成图上通过」就失去意义；**guidance 的 VAR 类型照实填**
+而非留空当通配——合成图的 schema 是我们定的、类型精确已知，留空会让 `TypeOk` 恒真，
+于是「类型过滤」这条能力永远测不到（它在 FinReflectKG 上也一直是空的，
+即探针 `template_var_types_unconstrained`）。
+
+#### 三、端到端验收：基准可解，且被一个从未见过它的 Solver 复原
+
+用现役 gen5（在 FinReflectKG 上演化出来、**从没见过合成数据**）跑，`--use-quality`：
+
+| | 结果 |
+|---|---|
+| 可评分 | 109/120（11 案是 non-derivable，按设计排除） |
+| 每案链数 | **109/109 都产出 1 条认证链**（`spent_certificate` 均值 1.00） |
+| path_f1 | **0.5147** |
+| recall / precision | 0.5000 / 0.5443 |
+| entity_coverage | 0.6437 |
+| `slots_matched > 0` | **109/109 案** |
+| K2 | 109/109 通过；`--use-quality` 被 `ValidateInstance` 接受 |
+| mean cost | 14.0（图小，比 FinReflectKG 的 202 便宜一个量级） |
+
+即 plant 的 GAR 能被一个独立演化出的 Solver 复原——**这不是个无解的坏基准**。
+
+#### 四、三个「不报错、只是分数为 0」的坑（都由端到端验收抓出）
+
+生成器本身跑得通、`_verify` 的 8 类不变量也全过，但第一次端到端跑出来
+**f1 = 0、109 案全部零链**。三个 bug 共同的特征是静默：
+
+1. **plant 的标签链类型不自洽**：原先随机凑标签，没检查「前一条边的 `dst_type`
+   == 后一条边的 `src_type`」。不自洽的链在 `TypeOk` 下永远匹配不上，而图上边
+   确实加了、golden 路径确实存在——一切看起来正常，只有分数莫名其妙地低。
+   修法：从 head **反向**按相容性构造标签链；并给 schema 补 `cites(document→document)`
+   让所有标签都能当 head（否则 `mentions`/`records` 这类 src=document 的标签没有
+   前驱，规则被跳过——配置写 `n_rules=12` 而实际只 plant 6 条，**难度旋钮静默
+   没拧到位**，故 meta 里现在同时报 requested / planted / skipped）。
+2. **guidance 的 `VERSION` 行用空格而非 TAB**：C++ 侧按 `\t` 切列，`"VERSION 1"`
+   成了单个字段、匹配不上 `"VERSION"`，报「第 2 行：VERSION 必须是第一条数据行」
+   ——错误信息指向行号而不指向分隔符。同类：`ATOM` 固定 10 列，后三列
+   （name_b/constant/op）为空时**TAB 仍必须写出来**。
+3. **`TEMPLATE` 的 `root_var` 填 0 而非 head 的 src 下标**：FinReflectKG 的离线
+   基线里 head 是 `(x0,x1)`，`root_var=0` 恰好等于 head 的 src，于是这个约定从未
+   被检验过。合成模板的 head 在 `(x_last, x_last+1)`，照抄 0 就让 Solver 把根绑到
+   错误变量上：Ground 仍能跑、不报错，但枚举不到任何与观测一致的 grounding →
+   每案 `chains=0`、分数全 0，**看起来像「基准无解」**。
+
+三者都进了 `data/loaders/test_loaders.py`（+16 条断言，共 59 项），并新增契约
+**第 27 项「合成基准端到端可解性」**：用 gen5 真跑一遍，断言 mean f1 > 0、
+零链案 = 0、K2 全过。**负向核对**：把 `root_var` 改回 0 复现 bug 3，
+mean f1 = 0.0000、109 案全零链 → 两条断言都 RED。这条检查因此不是摆设。
+
+#### 五、范围发现：内部度量轴缺的是四层，不是一层
+
+原以为「补个 loader 就能让 `d_ctrl` 可算」。实际核查后，这条轴缺四层：
+
+| 层 | 状态 |
+|---|---|
+| 数据（controls / planted GAR / gap） | **本批完成** |
+| 度量实现（`a_obs` / `d_ctrl` / `Q_s`） | 缺，且**不该由 Kernel 写**（见下） |
+| harness 接线（`MakeMetrics` → 构造 `MetricContext` → `Compute` → 计费 → 填 `RunResult.internal_metrics`） | 缺：`harness.cc` 里 `internal_metrics` / `MakeMetrics` / `Compute` **零命中**，字段永远为空 |
+| 驱动导出内部度量 | 缺：`run_cases.cc` 没有对应列 |
+
+关键架构事实（`metric.h` 的 `Metric` 注释）：**「Solver 侧提供实现（由 LLM 生成，
+是 Improver 的演化产物之一）；Kernel 侧持有注册表、做静态校验、按 requires 构造
+ctx、执行计费」**。所以 `a_obs`/`d_ctrl` 属**可演化面**，不能在 Kernel 里写死实现
+（那会把一个演化产物变成可信基的一部分）。仓库里没有 `metric.cc` 是**符合设计**的，
+不是遗漏；缺的是 Kernel 侧的注册表/校验/ctx 构造/计费/组合，以及 contract.md 里
+「怎么写一个 Metric」的规格 + LLM_author 真正生成它们。
+
+**这条轴不碰 R3 红线**（已核对）：`ObjectiveSpec` 明确分两部分——第一部分
+「内部选择目标」（论文 §7.2 的 `Obj(C,O) = (1−cov, 1−Q_vis)` 字典序，
+`use_coverage/use_quality/use_cost` 属此，是 Solver 在一次推理**内部**挑答案用的）；
+第二部分「外部 fitness（K1）」字典序**固定、注释明写「不提供开关」**，理由正是
+「若可配，Improver 就能通过改优先级改变外部 fitness，那是 R3 明确禁止的」。
+而 `ComposeFitness` 只读 `use_reference_path_f1`、**完全不碰 `use_quality`**。
+故 `Q_s` 不进外部 fitness，实现度量轴不改变任何既有代际比较的判据。
+
+---
+
 ## 16. 文档状态
 
 | 文件 | 状态 |
@@ -2644,7 +2759,7 @@ LLM 原始输出，与臂 B 编译失败的源码留证）。
 
 代码状态（2026-12-23）：Kernel 全部部件已实现并有行为测试，harness 与
 端到端 driver 已建成，第一个真实基线见 `eval/baselines/v0_offline_2026-12-22.md`。
-契约 pin 为 `scripts/check_kernel_contract.sh`（**26** 项检查 / **932** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
+契约 pin 为 `scripts/check_kernel_contract.sh`（**27** 项检查 / **946** 条断言，全绿；逐项相加核对过，不用管道 grep 求和——那样会因输出截断少算）。
 G1 已通过（§15.6，两个指标口径都测过）、G3 已通过（§15.7 / §15.10）、
 G2 不可判但已排除「fitness 退化」这一成因（§15.8 → §15.9 改序后
 139/143 个候选的主键超过起点）；**Gate C 已实装**（§15.10），并补上对高效
@@ -2682,9 +2797,13 @@ strict-aliasing UB，真因是**插件 ABI 错位**（新虚函数插在 vtable 
 **自适应过拟合已测**（§15.24）：gen5 相对 gen0 的 f1 增益在 val（9 代选择用）+0.3804、
 在 test（249 案、从未参与任何选择）+0.3456，配对 233 胜/10 负——过拟合幅度仅 0.035 f1
 （相对高估约 10%），改进是真实的。
-尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、`SyntheticGMarkLoader`
-（唯一能提供 A⁻ 的 loader，因此也是内部度量有稠密梯度的前提）、
-kControl/kRival objection、多跳链组装（recall 结构天花板 0.838、当前 0.4510，
-已证为信息结构墙）、**诊断器/作者模型分离的 A/B 结论**（管道与回归断言已落地、
-key 跟随 base_url，见 §15.25；但 A 臂被 contract.md 已有的答案混淆、B 臂被
-DashScope 账户欠费打断，故「不同模型是否更会质疑诊断」仍未回答）。
+尚未实现：Improver（须先过 §14.1 的 G1/G2/G3）、**内部度量轴的另外三层**
+（`SyntheticGMarkLoader` 与数据层已落地，见 §15.26：CTRL_VIS/CTRL_TEST 各 2880 条、
+12 条类型自洽的 planted GAR、gen5 端到端 f1=0.5147 且 109/109 产出链；但度量实现
+`a_obs`/`d_ctrl`/`Q_s` 属**可演化面**须由 LLM_author 生成、harness 尚未调
+`MakeMetrics`/`Compute`（`internal_metrics` 字段永远为空）、驱动也不导出内部度量）、
+kControl/kRival objection（与六类候选 (a)–(f) 同属合成图第二批）、多跳链组装
+（recall 结构天花板 0.838、当前 0.4510，已证为信息结构墙）、
+**诊断器/作者模型分离的 A/B 结论**（管道与回归断言已落地、key 跟随 base_url，
+见 §15.25；但 A 臂被 contract.md 已有的答案混淆、B 臂被 DashScope 账户欠费打断，
+故「不同模型是否更会质疑诊断」仍未回答）。

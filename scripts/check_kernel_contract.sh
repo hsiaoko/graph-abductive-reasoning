@@ -77,7 +77,7 @@ echo "Kernel 契约 pin（$CXX $STD）"
 # --- 1. 每个头文件自包含 ---------------------------------------------------
 # 生成代码只 include 它需要的那一个头文件，因此每个头都必须能独立编译。
 echo
-echo "[1/26] 头文件自包含"
+echo "[1/27] 头文件自包含"
 for h in "$INCLUDE_DIR"/*.h; do
   name=$(basename "$h")
   if out=$($CXX $STD $WARN $INC -fsyntax-only -x c++ "$h" 2>&1); then
@@ -92,7 +92,7 @@ done
 # 证明 SolverBase / SolverApi / Metric 的签名可被外部实现，
 # 且论文度量 a_obs 能用 MatchQuery 写出来（契约可实现性）。
 echo
-echo "[2/26] 契约探针编译链接"
+echo "[2/27] 契约探针编译链接"
 if out=$($CXX $STD $WARN -Wpedantic $INC -o "$BIN" "$PROBE" 2>&1); then
   pass "编译链接"
 else
@@ -103,7 +103,7 @@ fi
 # --- 3. 探针运行期断言 ---------------------------------------------------
 # main 的退出码即断言：缺能力时走 Error 而非静默 0，且 Error 不携带数值。
 echo
-echo "[3/26] 探针运行期断言"
+echo "[3/27] 探针运行期断言"
 if [ -x "$BIN" ]; then
   if "$BIN"; then
     pass "6 条断言（退出码 0）"
@@ -118,7 +118,7 @@ fi
 # R3 要求演化空间不得看见 golden label。隔离靠「不提供」而非约定，
 # 因此这条必须机械核对：harness_api.h 在探针 include 树中出现次数须为 0。
 echo
-echo "[4/26] include 边界（R3 capability 隔离）"
+echo "[4/27] include 边界（R3 capability 隔离）"
 count=$($CXX $STD $INC -H -fsyntax-only "$PROBE" 2>&1 | grep -c "$GOLDEN_HEADER")
 if [ "$count" -eq 0 ]; then
   pass "探针 include 树中 $GOLDEN_HEADER 出现 0 次"
@@ -135,7 +135,7 @@ fi
 # ledger.h 不再依赖 harness_api.h），但检查本身要能抓住这类问题，
 # 否则下次换一个传递路径又会漏。
 echo
-echo "[5/26] solver/ include 规则（传递性）"
+echo "[5/27] solver/ include 规则（传递性）"
 if [ -d solver ]; then
   leak=0
   for f in $(find solver -name '*.cc' -o -name '*.h' | sort); do
@@ -169,7 +169,7 @@ fi
 # 每条检查配一个「只破坏这一个字段」的用例；缺了这一步，
 # 一个恒返回 false 的实现也能通过除基线外的所有断言。
 echo
-echo "[6/26] ValidateInstance 行为测试"
+echo "[6/27] ValidateInstance 行为测试"
 run_unit_test "ValidateInstance" \
   kernel/src/validate_instance.cc kernel/tests/validate_instance_test.cc
 
@@ -177,14 +177,14 @@ run_unit_test "ValidateInstance" \
 # 覆盖两条论文要求的语义：属性缺失必须与「值为 0」区分（附录 B），
 # 以及边按 (src,dst) 排序（HasEdge 二分与 MatrixGraph SetGraph 的共同前提）。
 echo
-echo "[7/26] Graph / SymbolTable 行为测试"
+echo "[7/27] Graph / SymbolTable 行为测试"
 run_unit_test "Graph" kernel/src/graph.cc kernel/tests/graph_test.cc
 
 # --- 8. 答案文本覆盖率的行为测试 ------------------------------------------
 # 堵住 K2 的一个具体洞：前四条检查只约束已注册的 claim，
 # 所以注册零条 claim 就能让它们空转通过，而 text 里可以写任何东西。
 echo
-echo "[8/26] ClaimTextCoverage 行为测试"
+echo "[8/27] ClaimTextCoverage 行为测试"
 run_unit_test "ClaimTextCoverage" \
   kernel/src/answer_coverage.cc kernel/tests/answer_coverage_test.cc
 
@@ -192,7 +192,7 @@ run_unit_test "ClaimTextCoverage" \
 # 重点覆盖「算错也不报错」的语义：属性缺失的三值处理、不可求值必须报
 # kUnevaluable 而非当成 false、否定边原子不得用于候选生成、预算截断的标记。
 echo
-echo "[9/26] CpuMatchQuery 行为测试"
+echo "[9/27] CpuMatchQuery 行为测试"
 run_unit_test "CpuMatchQuery" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/match_query_cpu.cc \
   kernel/tests/match_query_test.cc
@@ -201,7 +201,7 @@ run_unit_test "CpuMatchQuery" \
 # 覆盖那些「错了也不报错」的不变量：未登记的 application_id、叶前提不属 E_O、
 # 派生前提未 certified、Invalidate 的传递性与幂等性、sibling 保留。
 echo
-echo "[10/26] CertificateStore 行为测试"
+echo "[10/27] CertificateStore 行为测试"
 run_unit_test "CertificateStore" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/certificate.cc \
   kernel/tests/certificate_test.cc
@@ -210,14 +210,14 @@ run_unit_test "CertificateStore" \
 # 三条「错了也不报错」的性质：ε 下界（终止性前提）、钳制（remaining 不得为负，
 # 否则调度策略会把负余额当成还有很多预算）、搜索与预留预算分离。
 echo
-echo "[11/26] Ledger 行为测试"
+echo "[11/27] Ledger 行为测试"
 run_unit_test "Ledger" kernel/src/ledger.cc kernel/tests/ledger_test.cc
 
 # --- 12. KernelRuntime 端到端测试 -----------------------------------------
 # 第一个把 Graph / 枚举 / CertificateStore / Ledger / K2 串起来跑的测试。
 # 重点是 K2 的六条检查，每条都能被一个看起来正常的 Solution 单独绕过。
 echo
-echo "[12/26] KernelRuntime 端到端"
+echo "[12/27] KernelRuntime 端到端"
 run_unit_test "KernelRuntime" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -227,7 +227,7 @@ run_unit_test "KernelRuntime" \
 # 重点是格式不符时必须明确失败。二进制 IR 的危险在于宽度或端序错位不报错，
 # 只会让顶点标签与边端点全部错位，而图照样能建、匹配照样能跑，结果全是错的。
 echo
-echo "[13/26] GraphIr 读取器行为测试"
+echo "[13/27] GraphIr 读取器行为测试"
 run_unit_test "GraphIr" \
   kernel/src/graph.cc kernel/src/graph_ir.cc kernel/tests/graph_ir_test.cc
 
@@ -235,14 +235,14 @@ run_unit_test "GraphIr" \
 # TSV 特有的失败形态：一个未转义的制表符会让某行列数错位，而错位可能到很后面
 # 才表现出来。因此每条错误都必须带行号，并提示「多半是未转义的制表符」。
 echo
-echo "[14/26] CaseIr 读取器行为测试"
+echo "[14/27] CaseIr 读取器行为测试"
 run_unit_test "CaseIr" kernel/src/case_ir.cc kernel/tests/case_ir_test.cc
 
 # --- 15. K1 的行为测试 ----------------------------------------------------
 # 重点是「结构分量从认证链派生，与 answer.text 无关」这条设计决定的可执行形式，
 # 以及 CompareFitness 的严格字典序（低位不能在高位接近时翻盘）。
 echo
-echo "[15/26] K1 行为测试"
+echo "[15/27] K1 行为测试"
 run_unit_test "K1" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/certificate.cc \
   kernel/src/k1.cc kernel/tests/k1_test.cc
@@ -252,14 +252,14 @@ run_unit_test "K1" \
 # 而漂移的后果是既有基线（555 案 mean 0.1942）不可比。
 # 找不到原件时以退出码 2 结束，显示 SKIP 而不是 GREEN。
 echo
-echo "[16/26] 答案文本指标跨语言核对"
+echo "[16/27] 答案文本指标跨语言核对"
 run_python_test "answer_metrics" tools/verify_answer_metrics.py
 
 # --- 17. loader 纯函数与数据集事实 ----------------------------------------
 # 其中「槽数分布 == {3: 290, 4: 265}」是变长实体槽那条教训的可执行固化：
 # 曾按固定三槽建模，导致 265 个 3-hop 案的 node_2/node_3 全部丢失。
 echo
-echo "[17/26] loader 纯函数与数据集事实"
+echo "[17/27] loader 纯函数与数据集事实"
 run_python_test "loader" data/loaders/test_loaders.py
 
 # --- 18. Solver v0 端到端 -------------------------------------------------
@@ -267,7 +267,7 @@ run_python_test "loader" data/loaders/test_loaders.py
 # 这里经由 SolverBase::Run，因此它验证的是「一个真实 Solver 能否只靠
 # SolverApi 完成一轮推理」。v0 是手写夹具，不是演化第 0 代。
 echo
-echo "[18/26] Solver v0 端到端"
+echo "[18/27] Solver v0 端到端"
 run_unit_test "SolverV0" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -286,14 +286,14 @@ echo
 # 而预算不咬住时 entity_coverage 对链数单调不减，G1 会「保证通过」，
 # V_b 大只是因为多吐链就多覆盖。所以这里连账本消耗一起断言。
 echo
-echo "[19/26] Solver 变体族行为测试"
+echo "[19/27] Solver 变体族行为测试"
 run_unit_test "SolverVariants" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
   kernel/src/kernel_runtime.cc solver/src/policy_solver.cc \
   solver/src/variants.cc solver/tests/variants_test.cc
 
-echo "[20/26] GuidanceCache 行为测试"
+echo "[20/27] GuidanceCache 行为测试"
 run_unit_test "GuidanceCache" \
   kernel/src/graph.cc kernel/src/guidance_cache.cc \
   kernel/tests/guidance_cache_test.cc
@@ -304,7 +304,7 @@ run_unit_test "GuidanceCache" \
 # nullopt 而不是 0 分、loader 的 root 与构造时不一致。
 # 这四种情况在结果文件里都只表现为一个偏低的分数。
 echo
-echo "[21/26] Harness 行为测试"
+echo "[21/27] Harness 行为测试"
 run_unit_test "Harness" \
   kernel/src/graph.cc kernel/src/predicate.cc kernel/src/answer_coverage.cc \
   kernel/src/certificate.cc kernel/src/ledger.cc kernel/src/match_query_cpu.cc \
@@ -324,7 +324,7 @@ run_unit_test "Harness" \
 # （选择在 Python 侧、fitness 定义在 C++ 侧，漂移不会有任何一处报错）。
 # 跨语言核对的做法与 tools/verify_answer_metrics.py 对 GraphRAG 原件同构。
 echo
-echo "[22/26] 选择循环纯函数与跨语言核对"
+echo "[22/27] 选择循环纯函数与跨语言核对"
 run_python_test "select_loop" tools/test_run_select.py
 
 # --- 23. LLM_author 的三道闸门 --------------------------------------------
@@ -335,7 +335,7 @@ run_python_test "select_loop" tools/test_run_select.py
 # 调用不存在的 API、构建命令里不得含任何 Kernel 源文件（否则插件会有
 # 自己的 CertificateStore，Solver 对话的裁判与 harness 算分的裁判就不是同一个）。
 echo
-echo "[23/26] LLM_author 闸门行为测试"
+echo "[23/27] LLM_author 闸门行为测试"
 run_python_test "llm_author" improver/test_llm_author.py
 
 # --- 24. Improver 支架：诊断器与代际比较器 --------------------------------
@@ -346,11 +346,11 @@ run_python_test "llm_author" improver/test_llm_author.py
 #   判定优先级——no-op 必须压过 aggregate_not_better，两者的处置完全不同：
 #     前者要回头修诊断器，后者只是这个方向不行
 echo
-echo "[24/26] Improver 支架行为测试"
+echo "[24/27] Improver 支架行为测试"
 run_python_test "improver_support" improver/test_improver.py
 
 echo
-echo "[25/26] 端到端 driver 编译链接"
+echo "[25/27] 端到端 driver 编译链接"
 driver_bin="${TMPDIR:-/tmp}/rsi_run_cases_probe"
 if driver_out=$($CXX $STD $WARN -O2 -rdynamic $INC -o "$driver_bin" \
     kernel/src/graph.cc kernel/src/predicate.cc kernel/src/case_ir.cc \
@@ -366,7 +366,7 @@ else
   fail "run_cases：编译失败"
   printf '%s\n' "$driver_out" | head -12 | sed 's/^/        /'
 fi
-rm -f "$driver_bin"
+# driver_bin 留到第 27 项复用（合成基准要跑端到端），末尾统一删。
 
 # --- 26. 插件 ABI 守卫 ------------------------------------------------------
 # 重点是**负向**：vtable 错位时必须被大声拒绝，而不是静默段错误。
@@ -380,7 +380,7 @@ rm -f "$driver_bin"
 # 核对必须在任何虚函数调用之前：vtable 错位时连 identity() 都不能调，
 # 所以只能用 dlsym 取一个纯 C 符号（Identity::kernel_abi_version 字段替代不了）。
 echo
-echo "[26/26] 插件 ABI 守卫"
+echo "[26/27] 插件 ABI 守卫"
 abi_dir="$(mktemp -d "${TMPDIR:-/tmp}/rsi_abi_XXXXXX")"
 cat > "$abi_dir/solver_body.inc" <<'ABIINC'
 #include <memory>
@@ -450,8 +450,102 @@ if [ "$abi_ok" -eq 1 ]; then
 fi
 rm -rf "$abi_dir"
 
+# --- 27. 合成基准端到端可解性 ---------------------------------------------
+# 一个「所有 Solver 都得 0 分」的基准会**静默失效**：图能加载、案例能读、
+# K2 全过、ValidateInstance 也过，只有分数恒为 0，而没有任何一处报错。
+# 2026-12-24 真发生过——guidance 的 TEMPLATE 行把 root_var 填成 0 而不是
+# head 的 src 下标，于是根绑到错误变量、Ground 枚举不到任何与观测一致的
+# grounding，109 案全部 chains=0、f1=0，看起来像「基准无解」。
+# 这条检查用现役 gen5 端到端跑一遍合成基准，断言分数与链数都非零。
+echo
+echo "[27/27] 合成基准端到端可解性"
+if [ ! -x "$driver_bin" ]; then
+  printf '  \033[33mSKIP\033[0m    第 25 项未能构建驱动，端到端可解性无从核对\n'
+  skipped=1
+elif [ ! -f data/synthetic/config.json ]; then
+  printf '  \033[33mSKIP\033[0m    缺 data/synthetic/config.json（Instance 声明，应入库）\n'
+  skipped=1
+elif [ ! -f eval/lineage/gen5/solver.cc ]; then
+  printf '  \033[33mSKIP\033[0m    缺 eval/lineage/gen5/solver.cc，无可用的现役 Solver\n'
+  skipped=1
+else
+  # 派生产物不入库（.gitignore），所以缺失时**当场构建**而不是 SKIP：
+  # 生成器与 config.json 都在仓库里、同 seed 逐字节可复现、只需几秒。
+  # 若这里选择 SKIP，新克隆上这条检查就永远不执行——而「基准可解」正是它要守的
+  # 不变量，一个静默跳过的守卫等于没有守卫。
+  if [ ! -f data/synthetic/graph/format.txt ] || \
+     [ ! -f data/synthetic/cases.tsv ]; then
+    printf '  ..      合成基准未生成，现场构建（确定性，同 seed 逐字节相同）\n'
+    if ! python3 tools/build_synthetic_gmark.py --config-dir data/synthetic \
+         --out data/synthetic >/dev/null 2>&1; then
+      fail "合成基准：tools/build_synthetic_gmark.py 构建失败"
+    fi
+  fi
+  syn_so="${TMPDIR:-/tmp}/rsi_syn_gen5.so"
+  if ! bash scripts/build_lineage_solver.sh gen5 "$syn_so" >/dev/null 2>&1; then
+    fail "合成基准：gen5 插件构建失败"
+  else
+    syn_tsv="${TMPDIR:-/tmp}/rsi_syn_eval.tsv"
+    if ! "$driver_bin" --graph-ir data/synthetic/graph \
+        --cases data/synthetic/cases.tsv \
+        --guidance data/synthetic/guidance.tsv \
+        --solver-so "$syn_so" --use-quality \
+        --limit-graph-op 1500 --limit-predicate-eval 1500 \
+        --limit-certificate 1500 --truncate-answer 64 \
+        --out "$syn_tsv" >/dev/null 2>&1; then
+      fail "合成基准：驱动运行失败（--use-quality 需要 controls_visible 非空，"
+      echo "        ValidateInstance 会拒绝空对照，所以这也顺带核对了 A⁻ 已落盘）"
+    else
+      syn_report=$(python3 - "$syn_tsv" <<'PYEOF'
+import csv, statistics as st, sys
+rows = list(csv.DictReader(
+    (l for l in open(sys.argv[1], encoding="utf-8") if not l.startswith("#")),
+    delimiter="\t"))
+ok = [r for r in rows if r.get("status") == "ok"]
+if not ok:
+    print("FAIL\t没有可评分案")
+    sys.exit(0)
+f1 = st.mean([float(r.get("path_f1") or 0) for r in ok])
+zero = sum(1 for r in ok if int(float(r.get("chains") or 0)) == 0)
+k2 = sum(1 for r in ok if r.get("k2_ok") == "1")
+print(f"OK\t{len(ok)}\t{f1:.4f}\t{zero}\t{k2}")
+PYEOF
+      )
+      syn_status=$(printf '%s' "$syn_report" | cut -f1)
+      if [ "$syn_status" != "OK" ]; then
+        fail "合成基准：$(printf '%s' "$syn_report" | cut -f2-)"
+      else
+        syn_n=$(printf '%s' "$syn_report" | cut -f2)
+        syn_f1=$(printf '%s' "$syn_report" | cut -f3)
+        syn_zero=$(printf '%s' "$syn_report" | cut -f4)
+        syn_k2=$(printf '%s' "$syn_report" | cut -f5)
+        # f1 > 0：基准可解。用 python 比大小，避免 shell 的浮点比较。
+        if python3 -c "import sys; sys.exit(0 if float('$syn_f1') > 0 else 1)"; then
+          pass "合成基准可解：$syn_n 案可评分、mean path_f1=$syn_f1 > 0"
+        else
+          fail "合成基准 mean path_f1=$syn_f1（= 0）：基准静默失效，"
+          echo "        多半是 guidance 的 root_var / VAR 类型 / 标签链类型不自洽"
+        fi
+        if [ "$syn_zero" -eq 0 ]; then
+          pass "合成基准上每个可评分案都产出了认证链（零链案 0）"
+        else
+          fail "合成基准有 $syn_zero 个可评分案零链（plant 的 GAR 复原不出来）"
+        fi
+        if [ "$syn_k2" -eq "$syn_n" ]; then
+          pass "合成基准 K2 全过（$syn_k2/$syn_n）；--use-quality 未被 "
+          echo "        ValidateInstance 拒绝，说明 CTRL_VIS 真的落盘且非空"
+        else
+          fail "合成基准 K2 未全过（$syn_k2/$syn_n）"
+        fi
+      fi
+    fi
+    rm -f "$syn_so" "$syn_tsv"
+  fi
+fi
+
 echo
 rm -f "$BIN"
+rm -f "$driver_bin"
 if [ "$skipped" -eq 1 ]; then
   echo "提示：有检查被 SKIP，未计入 GREEN"
 fi

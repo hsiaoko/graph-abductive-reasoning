@@ -15,7 +15,15 @@ output_*/
 # 派生数据：由 tools/build_*_ir.py 从源数据集重建（FinReflectKG 约十分钟）。
 # 源数据集不在本仓库内，因此这些产物入库既大又无法自校验。
 data/finreflectkg/
-data/synthetic/
+# 合成数据用 `/*` 而不是 `/`：忽略整个目录时 git 不会进去，
+# 于是目录内的否定规则（下面的 !config.json）会失效。
+data/synthetic/*
+# 但 config.json 是**源**不是派生产物：它是合成工作负载的 Instance 声明
+# （plant 哪些规则、什么算 validated 对照、难度多大），由人写、Improver 与
+# Solver 都不可写（architecture.md §3）。不入库则基准不可复现。
+# 与 FinReflectKG 的区别：那边的源（parquet）不在仓库内、产物无法自校验；
+# 这边的源就是 config.json + 生成器，且同 seed 输出逐字节相同（有断言）。
+!data/synthetic/config.json
 
 # 编辑器与系统
 .DS_Store

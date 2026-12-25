@@ -240,6 +240,153 @@ final_rels = collections.Counter(
 expect(final_rels["discloses"] >= 540,
        f"末端关系以 discloses 为主（实际 {final_rels.most_common(3)}）")
 
+# ---------------------------------------------------------------------------
+# 合成 gMark 生成器（data/loaders/synthetic_gmark.py）
+#
+# 这里钉住三个**已实测踩过**的坑，它们共同的特征是「不报错、只是分数为 0」：
+#   1. plant 的标签链类型不自洽 → TypeOk 永远判不过 → 规则认证不出来
+#   2. guidance 的 VERSION 行用空格而非 TAB → C++ 侧报「VERSION 必须是第一条
+#      数据行」，错误信息指向行号而不指向分隔符
+#   3. TEMPLATE 的 root_var 填 0 而非 head 的 src 下标 → 根绑错变量 →
+#      Ground 枚举不到任何与观测一致的 grounding → 每案 chains=0、分数全 0，
+#      看起来像「基准无解」
+# 三者都不会让生成器抛错，只会让基准静默失效，所以必须有断言盯着。
+# ---------------------------------------------------------------------------
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+
+from loaders.synthetic_gmark import (  # noqa: E402
+    SyntheticConfig,
+    SyntheticGMarkLoader,
+)
+
+_cfg_dir = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))), "data", "synthetic")
+_syn = SyntheticGMarkLoader()
+_out1 = tempfile.mkdtemp(prefix="synth_t1_")
+_syn_meta = _syn.build_graph(_cfg_dir, os.path.join(_out1, "graph"))
+_syn_guid = os.path.join(_out1, "guidance.tsv")
+_syn.write_guidance(_syn_guid)
+
+expect(_syn_meta["num_rules_planted"] == _syn_meta["num_rules_requested"],
+       f"配置的 n_rules 全部 plant 成功（请求 {_syn_meta['num_rules_requested']}"
+       f"、实际 {_syn_meta['num_rules_planted']}、跳过 "
+       f"{_syn_meta['num_rules_skipped']}）——否则难度旋钮静默没拧到位")
+expect(_syn_meta["controls_visible_total"] > 0,
+       f"CTRL_VIS 非空（{_syn_meta['controls_visible_total']} 条）——本批的验收点："
+       "FinReflectKG 恒为 0，d_ctrl 因此恒 unknown")
+
+# --- 确定性：同 seed 必须逐字节相同 ------------------------------------
+_syn2 = SyntheticGMarkLoader()
+_out2 = tempfile.mkdtemp(prefix="synth_t2_")
+_syn2.build_graph(_cfg_dir, os.path.join(_out2, "graph"))
+_same = True
+for _fn in ("symbols.tsv", "entities.tsv", "vertices.bin", "edges.bin",
+            "format.txt"):
+    with open(os.path.join(_out1, "graph", _fn), "rb") as _fa, \
+            open(os.path.join(_out2, "graph", _fn), "rb") as _fb:
+        if _fa.read() != _fb.read():
+            _same = False
+expect(_same, "同 seed 两次生成的图 IR **逐字节相同**（不确定就让所有代际比较失效）")
+
+# --- guidance 缓存的格式与 root_var 约定 -------------------------------
+_lines = open(_syn_guid, encoding="utf-8").read().splitlines()
+_data = [l for l in _lines if not l.startswith("#")]
+expect(_data[0] == "VERSION\t1",
+       "guidance 第一数据行是 TAB 分隔的 VERSION（写成空格会让 C++ 侧报"
+       "「VERSION 必须是第一条数据行」，而错误信息不指向分隔符）")
+_atom_bad = [l for l in _data if l.startswith("ATOM\t")
+             and len(l.split("\t")) != 10]
+expect(not _atom_bad,
+       f"每条 ATOM 都是 10 列（异常 {len(_atom_bad)} 条）——空列的 TAB 也必须写")
+
+# root_var 必须等于 HEAD 原子的 var_x；VAR 声明的类型必须与 ATOM/HEAD 要求的
+# 端点类型一致（不自洽 → TypeOk 判不过 → 规则永远认证不出来，而图上边确实加了、
+# golden 确实存在，只有分数莫名其妙地低）
+_tmpl_root, _head_src, _var_type, _atom_ends = {}, {}, {}, []
+for _l in _data:
+    _f = _l.split("\t")
+    if _f[0] == "TEMPLATE":
+        _tmpl_root[_f[1]] = int(_f[3])
+    elif _f[0] == "HEAD":
+        _head_src[_f[1]] = (int(_f[3]), int(_f[4]), _f[5])
+    elif _f[0] == "VAR":
+        _var_type[(_f[1], int(_f[2]))] = _f[4]
+    elif _f[0] == "ATOM":
+        _atom_ends.append((_f[1], int(_f[4]), int(_f[5]), _f[6]))
+expect(_tmpl_root and all(_tmpl_root[t] == _head_src[t][0] for t in _tmpl_root),
+       "每个 TEMPLATE 的 root_var == 其 HEAD 的 src 变量下标（填错会让根绑到错误"
+       "变量、Ground 枚举不到任何东西、每案 chains=0 而看起来像基准无解）")
+
+_lbl = {e.name: e for e in _syn.cfg.edge_labels}
+_type_ok = True
+for _tid, _vx, _vy, _name in _atom_ends:
+    _sp = _lbl[_name]
+    if _var_type.get((_tid, _vx)) != _sp.src_type or \
+            _var_type.get((_tid, _vy)) != _sp.dst_type:
+        _type_ok = False
+for _tid, (_hx, _hy, _hn) in _head_src.items():
+    _sp = _lbl[_hn]
+    if _var_type.get((_tid, _hx)) != _sp.src_type or \
+            _var_type.get((_tid, _hy)) != _sp.dst_type:
+        _type_ok = False
+expect(_type_ok, "VAR 声明的类型与 ATOM/HEAD 要求的端点类型一致（VAR 类型照实填"
+                 "而非留空，于是 TypeOk 这条能力在合成图上可测）")
+
+# --- 案例级不变量 ------------------------------------------------------
+_syn_cases = _syn.list_cases(_cfg_dir)
+expect(len(_syn_cases) == _syn.cfg.n_cases,
+       f"案例数与配置一致（{len(_syn_cases)}）")
+_ctrl_bad = 0
+_goal_unmasked = 0
+_gap_unsolvable = 0
+_nonderivable_kept = 0
+_kinds = collections.Counter()
+for _cid in _syn_cases:
+    _inst = _syn.load_case(_cfg_dir, _cid)
+    _info = _syn._cases[_cid]
+    _kinds[_info["gap"]] += 1
+    if set(_inst.controls_visible) & set(_inst.controls_test):
+        _ctrl_bad += 1
+    if not _inst.excluded_reason:
+        # 目标事实必须被掩掉，否则就是「用结论解释结论」
+        if _info["reference"].head_fact not in _inst.masked_facts:
+            _goal_unmasked += 1
+        if not _inst.controls_visible:
+            _ctrl_bad += 1  # 可评分案必须有可见对照，否则 use_quality 打不开
+    if _info["gap"] == "gap":
+        _m = set(_inst.masked_facts)
+        if not any(set(a.leaf_facts) - _m for a in _info["alternatives"]):
+            _gap_unsolvable += 1
+    if _info["gap"] == "non_derivable" and not _inst.excluded_reason:
+        _nonderivable_kept += 1
+expect(_ctrl_bad == 0,
+       "两组对照不相交、且可评分案的 controls_visible 非空（否则 ValidateInstance "
+       "在 use_quality 为真时直接拒）")
+expect(_goal_unmasked == 0, "每个可评分案的目标事实都被掩掉（不能拿结论当前提）")
+expect(_gap_unsolvable == 0,
+       "每个 gap 案都还剩至少一条叶事实未被掩掉的替代链（否则是不可解而非有 gap）")
+expect(_nonderivable_kept == 0,
+       "non-derivable 案都带 excluded_reason（当前无「正确弃答」的评分语义，"
+       "照生成照落盘但不进可评分集，而不是伪造一个分数）")
+expect(_kinds["gap"] > 0 and _kinds["non_derivable"] > 0,
+       f"gap 与 non-derivable 两类难度都真的生成了（实际 {dict(_kinds)}）")
+
+# --- 未知配置键必须报错，不能静默用默认值 ------------------------------
+_bad_cfg = tempfile.mkdtemp(prefix="synth_bad_")
+with open(os.path.join(_bad_cfg, "config.json"), "w", encoding="utf-8") as _f:
+    json.dump({"seed": 1, "n_verticez": 100}, _f)  # 故意拼错
+try:
+    SyntheticConfig.from_json(os.path.join(_bad_cfg, "config.json"))
+    expect(False, "拼错的配置键应当报错")
+except ValueError as _e:
+    expect("n_verticez" in str(_e),
+           "拼错的配置键被点名拒绝（静默退回默认值会让「以为改了难度」而实际没改，"
+           "两批数据的分数变得不可比却无人察觉）")
+
+for _d in (_out1, _out2, _bad_cfg):
+    shutil.rmtree(_d, ignore_errors=True)
+
 print(f"\n{'全部通过' if g_failures == 0 else '存在失败'}"
       f"（{g_checks} 项，失败 {g_failures}）")
 sys.exit(0 if g_failures == 0 else 1)

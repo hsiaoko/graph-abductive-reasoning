@@ -1,0 +1,93 @@
+{
+  "_comment": [
+    "合成 gMark 工作负载的 Instance 声明。",
+    "",
+    "这份文件由人写、入库，**Improver 与 Solver 都不可写**（architecture.md §3）：",
+    "它决定 plant 哪些规则、什么算 validated 负对照、难度多大——等价于考卷。",
+    "让演化侧能写它，就等于让考生出考卷，而 Kernel 看不出来。",
+    "",
+    "论文 Table 2 里合成图那行的规模全是 XX 占位符（匿名投稿草稿），",
+    "所以这些数值是本项目**自己定的**，改动它们就是改 Instance 声明，",
+    "须走 §11.1 的人工审计路径，并让所有既有基线重测（跨配置的分数不可比）。",
+    "",
+    "字段含义见 data/loaders/synthetic_gmark.py 的 SyntheticConfig。",
+    "",
+    "edge_labels 必须能首尾相接：每个想当 head 的标签，都要存在某个标签的",
+    "dst_type 等于它的 src_type，否则反向构造 antecedent 走不通、该规则会被",
+    "跳过（生成器宁可少 plant 一条，也不 plant 一条 TypeOk 下永远匹配不上的",
+    "假规则——那会让图上边确实加了、golden 确实存在，只有分数莫名偏低）。",
+    "cites(document→document) 就是为了给 mentions/records 提供前驱而加的。"
+  ],
+  "seed": 20261225,
+  "n_vertices": 4000,
+  "vertex_types": [
+    {
+      "name": "entity",
+      "weight": 0.55
+    },
+    {
+      "name": "event",
+      "weight": 0.25
+    },
+    {
+      "name": "document",
+      "weight": 0.2
+    }
+  ],
+  "edge_labels": [
+    {
+      "name": "mentions",
+      "src_type": "document",
+      "dst_type": "entity",
+      "mean_degree": 3.0
+    },
+    {
+      "name": "involves",
+      "src_type": "event",
+      "dst_type": "entity",
+      "mean_degree": 2.5
+    },
+    {
+      "name": "causes",
+      "src_type": "event",
+      "dst_type": "event",
+      "mean_degree": 1.5
+    },
+    {
+      "name": "part_of",
+      "src_type": "entity",
+      "dst_type": "entity",
+      "mean_degree": 2.0
+    },
+    {
+      "name": "records",
+      "src_type": "document",
+      "dst_type": "event",
+      "mean_degree": 2.0
+    },
+    {
+      "name": "discloses",
+      "src_type": "entity",
+      "dst_type": "event",
+      "mean_degree": 1.2
+    },
+    {
+      "name": "cites",
+      "src_type": "document",
+      "dst_type": "document",
+      "mean_degree": 1.5
+    }
+  ],
+  "hub_exponent": 1.6,
+  "n_rules": 12,
+  "depths": [
+    1,
+    2
+  ],
+  "n_cases": 120,
+  "alternatives": 2,
+  "gap_fraction": 0.25,
+  "non_derivable_fraction": 0.1,
+  "controls_visible": 24,
+  "controls_test": 24
+}
